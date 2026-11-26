@@ -341,7 +341,10 @@ export class WebProjector implements RendererPresentationEffect {
       const record = this.live.get(candidate.identity) as LiveElement;
       const nextNames = new Set(Object.keys(candidate.node.attrs));
       for (const name of record.managedAttributes) if (!nextNames.has(name)) record.element.removeAttribute(name);
-      for (const [name, value] of Object.entries(candidate.node.attrs)) record.element.setAttribute(name, value);
+      for (const [name, value] of Object.entries(candidate.node.attrs)) {
+        const text = String(value);
+        if (record.element.getAttribute(name) !== text) record.element.setAttribute(name, text);
+      }
       record.managedAttributes = nextNames;
       if (!record.dataAttempted || !structurallyEqualJson(record.deliveredData, candidate.node.data)) {
         record.dataAttempted = true;

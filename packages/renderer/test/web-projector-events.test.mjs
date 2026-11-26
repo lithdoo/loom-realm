@@ -30,8 +30,19 @@ class FakeElement {
     this.parentNode = null;
   }
 
-  setAttribute(name, value) { this.attributes.set(name, value); }
-  removeAttribute(name) { this.attributes.delete(name); }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  setAttribute(name, value) {
+    this.attributeWrites = (this.attributeWrites ?? 0) + 1;
+    this.attributes.set(name, String(value));
+  }
+
+  removeAttribute(name) {
+    this.attributeRemovals = (this.attributeRemovals ?? 0) + 1;
+    this.attributes.delete(name);
+  }
 }
 
 class EventElement extends FakeElement {
@@ -241,4 +252,37 @@ test("structurally failed WebProjector drops forward Render Events without reviv
     targetKey: "A", name: "after-failure", data: {},
   });
   assert.equal(receiver.renderEvents, undefined);
+});
+
+test("WebProjector does not rewrite an attribute whose string is unchanged", () => {
+  const document = fakeDocument();
+  const projector = new WebProjector({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+  });
+  const root = node("A");
+  root.attrs = { "stack-rank": "2", visible: "true" };
+  let current = view([root]);
+  const source = { read: () => current };
+  projector.reevaluate(source, () => {});
+  const element = document.body.children[0];
+  assert.equal(element.attributeWrites, 2);
+  assert.equal(element.getAttribute("stack-rank"), "2");
+  element.attributeWrites = 0;
+  element.attributeRemovals = 0;
+  projector.reevaluate(source, () => {});
+  assert.equal(element.attributeWrites, 0);
+  assert.equal(element.attributeRemovals, 0);
+  current = view([{ ...root, attrs: { "stack-rank": "4", visible: "true" } }]);
+  projector.reevaluate(source, () => {});
+  assert.equal(element.attributeWrites, 1);
+  assert.equal(element.getAttribute("stack-rank"), "4");
+  assert.equal(element.getAttribute("visible"), "true");
+  element.attributeWrites = 0;
+  current = view([{ ...root, attrs: { visible: "true" } }]);
+  projector.reevaluate(source, () => {});
+  assert.equal(element.attributeRemovals, 1);
+  assert.equal(element.getAttribute("stack-rank"), null);
+  assert.equal(element.attributeWrites, 0);
+  projector.teardown();
 });
