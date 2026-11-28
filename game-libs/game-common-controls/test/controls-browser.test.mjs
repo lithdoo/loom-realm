@@ -281,6 +281,32 @@ test("overlay is a viewport modal dialog, closes explicitly, and unmount removes
   assert.equal(await page.locator(fullscreenOverlay).count(), 0);
 });
 
+test("reordering the controls element keeps the open fullscreen menu", async (t) => {
+  const page = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
+  await installFullscreenMock(page);
+  await mount(page);
+  await page.locator("#surface").focus();
+  await openFullscreenOverlay(page);
+  const moved = await page.evaluate(async () => {
+    const element = document.querySelector("game-controls-input");
+    const marker = document.createElement("div");
+    document.body.insertBefore(marker, element);
+    document.body.insertBefore(element, marker);
+    await new Promise((resolve) => queueMicrotask(resolve));
+    const dialog = document.querySelector("dialog[data-game-controls-fullscreen-overlay]");
+    return {
+      connected: element.isConnected,
+      open: dialog?.open === true,
+      present: dialog !== null,
+    };
+  });
+  assert.deepEqual(moved, { connected: true, open: true, present: true });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 0);
+  await page.evaluate(() => document.querySelector("game-controls-input").remove());
+  assert.equal(await page.locator(fullscreenOverlay).count(), 0);
+});
+
 test("real button click handlers call fullscreen APIs synchronously and reorder the top layer", async (t) => {
   const page = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
   await page.evaluate(() => {

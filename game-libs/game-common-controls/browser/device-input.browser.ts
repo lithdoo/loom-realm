@@ -150,17 +150,22 @@ class GameControlsInputElement extends HTMLElement {
   connectedCallback(): void { this.startIfReady(); }
 
   disconnectedCallback(): void {
-    this.stopSource?.();
-    this.stopSource = undefined;
-    this.stopRefresh();
-    this.resetSelectHold();
-    this.destroyOverlay();
-    const target = this.ownerDocument.defaultView;
-    if (target !== null && this.claimed) {
-      const registry = owners.get(target);
-      if (registry?.get("controls") === this) registry.delete("controls");
-    }
-    this.claimed = false;
+    // A projector insertBefore disconnects this element and reconnects it in the
+    // same turn. That move must keep the open menu; only a real removal tears it down.
+    queueMicrotask(() => {
+      if (this.isConnected) return;
+      this.stopSource?.();
+      this.stopSource = undefined;
+      this.stopRefresh();
+      this.resetSelectHold();
+      this.destroyOverlay();
+      const target = this.ownerDocument.defaultView;
+      if (target !== null && this.claimed) {
+        const registry = owners.get(target);
+        if (registry?.get("controls") === this) registry.delete("controls");
+      }
+      this.claimed = false;
+    });
   }
 
   private startIfReady(): void {
