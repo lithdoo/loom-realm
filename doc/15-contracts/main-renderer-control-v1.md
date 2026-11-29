@@ -1,15 +1,17 @@
 # Main ⇄ Renderer Control Protocol v1
 
-> 层级：正式契约  
-> 状态：**Active / Normative / Frozen**  
-> 协议版本：1  
-> 协议标识：`loomrealm.renderer-control`  
-> 稳定程度：Frozen current-v1  
-> 主要定义：Main 向当前 Renderer participant 复制 committed Runtime / Frame / Activation / InputTarget / DataAuthority 的只读控制状态  
-> 依赖：[系统架构总览](../10-architecture/system-overview.md)、[通信系统](../10-architecture/communication-system.md)、[Frame / Call v1](./frame-call-protocol-v1.md)  
-> 冻结决策：[ADR 0027](../decisions/0027-freeze-renderer-control-v1-preimplementation.md)  
-> 后续依赖：[Renderer Data Application Profile v1](./renderer-data-profile-v1.md)、[Renderer ⇄ Subsystem Data Connection v1](./renderer-subsystem-data-connection-v1.md)、[User Input v1](./user-input-v1.md)  
-> 最近复核：2026-09-03
+> 层级：正式契约
+> 状态：**Historical / Superseded / Frozen**
+> 协议版本：1
+> 协议标识：`loomrealm.renderer-control`
+> 稳定程度：Frozen historical-v1；current protocol 为 [v2](./main-renderer-control-v2.md)
+> 主要定义：Main 向当前 Renderer participant 复制 committed Runtime / Frame / Activation / InputTarget / DataAuthority 的只读控制状态
+> 依赖：[系统架构总览](../10-architecture/system-overview.md)、[通信系统](../10-architecture/communication-system.md)、[Frame / Call v1](./frame-call-protocol-v1.md)
+> 冻结决策：[ADR 0027](../decisions/0027-freeze-renderer-control-v1-preimplementation.md)
+> 历史依赖：[Renderer Data Application Profile v1](./renderer-data-profile-v1.md)、[Renderer ⇄ Subsystem Data Connection v1](./renderer-subsystem-data-connection-v1.md)、[User Input v1](./user-input-v1.md)
+> 最近复核：2026-11-29
+
+> 本文仅保存 v1 wire provenance。当前实现拒绝 v1 hello，并使用 Control v2；其中 `InputTarget` 已移除，不得从本文推导 current authority 或 API。
 
 本文使用 `MUST`、`MUST NOT`、`SHOULD`、`MAY` 表达规范强度。
 
@@ -193,8 +195,8 @@ one carrier unit = one UTF-8 JSON text string = one JSON-RPC object
 JSON-RPC Batch forbidden
 ```
 
-Desktop WebSocket：one complete text message。  
-PWA MessagePort：`postMessage(string)`。  
+Desktop WebSocket：one complete text message。
+PWA MessagePort：`postMessage(string)`。
 Structured Clone / Transferable 只可用于 Platform bootstrap，不扩大 application payload。
 
 ---
@@ -771,18 +773,18 @@ generic RPC framework
 
 ## 27. Final Invariants
 
-1. Main 是唯一 Renderer Control application authority/currentness owner。  
-2. Version negotiation由 renderer-control protocol peer拥有；Main不重复协商。  
-3. Full Snapshot自包含、whole-validate、atomic replace。  
-4. Revision初值1，只随 committed visible payload变化，允许 publication gap。  
-5. Hello exact representability preflight先于 current switch。  
-6. Hello capture/preflight/current install与 Main visible mutation共享 serialization。  
-7. Replacement主动撤销 old current；old peer不再启动新 send；already-in-flight late delivery无 authority effect。  
-8. Renderer先安装 initial Snapshot再消费 later state。  
-9. ACK-before-InputTarget publication；revoked Activation never regrant。  
-10. Optional Renderer physical capability缺席不改变 Runtime/Frame Session semantics。  
-11. Control loss与 Session terminal撤销 Renderer本地 authority proof。  
-12. Representation failure只终止 Renderer Control，不改变 Frozen Frame / Runtime business semantics。  
-13. DataAuthority只携 logical `S/G/profile`；M7 Main policy保持空，M8再实现。  
-14. Publication结构为 0..1 in-flight + 0..1 pendingLatest，无 replay/history queue。  
+1. Main 是唯一 Renderer Control application authority/currentness owner。
+2. Version negotiation由 renderer-control protocol peer拥有；Main不重复协商。
+3. Full Snapshot自包含、whole-validate、atomic replace。
+4. Revision初值1，只随 committed visible payload变化，允许 publication gap。
+5. Hello exact representability preflight先于 current switch。
+6. Hello capture/preflight/current install与 Main visible mutation共享 serialization。
+7. Replacement主动撤销 old current；old peer不再启动新 send；already-in-flight late delivery无 authority effect。
+8. Renderer先安装 initial Snapshot再消费 later state。
+9. ACK-before-InputTarget publication；revoked Activation never regrant。
+10. Optional Renderer physical capability缺席不改变 Runtime/Frame Session semantics。
+11. Control loss与 Session terminal撤销 Renderer本地 authority proof。
+12. Representation failure只终止 Renderer Control，不改变 Frozen Frame / Runtime business semantics。
+13. DataAuthority只携 logical `S/G/profile`；M7 Main policy保持空，M8再实现。
+14. Publication结构为 0..1 in-flight + 0..1 pendingLatest，无 replay/history queue。
 15. v1不引入 generic RPC、transport-specific application model或 universal Platform service。

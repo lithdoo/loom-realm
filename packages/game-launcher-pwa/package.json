@@ -1,21 +1,49 @@
 {
   "name": "@loomrealm/game-launcher-pwa",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "PWA Shared State prepare projection and Worker-compatible integration primitives.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "sideEffects": false,
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", "DESIGN.md"],
-  "scripts": { "build": "tsc -p tsconfig.json", "test": "npm run build && node --test" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "DESIGN.md",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test"
+  },
   "dependencies": {
-    "@loomrealm/game-package": "0.1.0-alpha.0",
-    "@loomrealm/shared-state": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0",
+    "@loomrealm/game-package": "0.1.0-beta.0",
+    "@loomrealm/shared-state": "0.1.0-beta.0",
+    "@loomrealm/wire": "0.1.0-beta.0",
     "es-module-lexer": "2.3.1"
   },
-  "devDependencies": { "typescript": "^5.5.0" },
-  "engines": { "node": ">=20" },
-  "publishConfig": { "access": "public" }
+  "devDependencies": {
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lithdoo/loom-realm.git",
+    "directory": "packages/game-launcher-pwa"
+  },
+  "bugs": {
+    "url": "https://github.com/lithdoo/loom-realm/issues"
+  },
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/game-launcher-pwa#readme"
 }

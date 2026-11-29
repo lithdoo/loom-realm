@@ -1,11 +1,11 @@
 # Shared State：Session 级共享业务状态系统
 
-> 层级：系统架构  
+> 层级：系统架构
 > 状态：Active / **Core Architecture Semantics Closed / Implemented**
 > 稳定程度：**Implemented / Formal Contract Active / Qualified**
-> 主要定义：Session 级共享业务状态 authority、Namespace Record Collection、Game Entry 初始状态、immutable initial value、materialized Record discovery index、consistent snapshot、optimistic transaction、subscription linearization、commit evidence、validation ownership、生命周期与平台边界  
-> 依赖：[系统架构总览](./system-overview.md)、[模块子系统模型](./subsystem-model.md)、[栈式运行系统](./stack-runtime-system.md)、[存储与内容系统](./storage-system.md)、[通信系统](./communication-system.md)、[Game Package v1](../15-contracts/game-package-v1.md)  
-> 正式化：[Shared State v1](../15-contracts/shared-state-v1.md)  
+> 主要定义：Session 级共享业务状态 authority、Namespace Record Collection、Game Entry 初始状态、immutable initial value、materialized Record discovery index、consistent snapshot、optimistic transaction、subscription linearization、commit evidence、validation ownership、生命周期与平台边界
+> 依赖：[系统架构总览](./system-overview.md)、[模块子系统模型](./subsystem-model.md)、[栈式运行系统](./stack-runtime-system.md)、[存储与内容系统](./storage-system.md)、[通信系统](./communication-system.md)、[Game Package v1](../15-contracts/game-package-v1.md)
+> 正式化：[Shared State v1](../15-contracts/shared-state-v1.md)
 > 最近复核：2026-10-06
 
 本文定义 LoomRealm 的 **Shared State**：位于 `Main` 控制 authority 与各 `Subsystem Runtime` 局部业务状态之间的 **Session 级、跨 Subsystem、可变业务状态唯一 authority**。
@@ -52,7 +52,7 @@ Formal contract 已冻结并实现 API empty/duplicate input、canonical orderin
 32. Subscription 采用 authority 原子 baseline + observer registration；断线/overflow 后 fresh subscribe，不提供 replay cursor；listener delivery 属 Runtime-local callback execution，不是 Authority execution；
 33. `commit()` 不支持 remote cancellation；一旦 dispatch，结果丢失时使用 `OUTCOME_UNKNOWN`，不得自动 retry；
 34. exactly-once business intent / ambiguous outcome reconciliation MAY 由业务使用普通 operation-marker Record 建模；v1 不引入 transaction ID、dedup journal、status query 或 generic transaction coordinator；
-35. `SharedStateClient` 是 Runtime-scoped **logical capability**；Shared State operations 不创建、消费或验证 Frame / Activation / InputTarget authority，`state.commit()` 不受 Frame mutation gate 支配；
+35. `SharedStateClient` 是 Runtime-scoped **logical capability**；Shared State operations 不创建、消费或验证 Frame / Activation / DataAuthority，`state.commit()` 不受 Frame mutation gate 支配；
 36. physical Shared State binding 可在 Runtime 存活期间替换，不定义 `SharedStateClient` identity；binding loss 终止旧 binding/其 subscriptions，但不自动终止 logical client、Runtime 或 Session；
 37. Shared State 只承载真正需要成为 **Session 范围跨 Subsystem 唯一业务真相** 的事实，不作为 local task state、Render/Input cache、platform state、Content definition、Save/Load workflow 或 universal Redux store。
 
@@ -65,7 +65,7 @@ Main
     Control Authority
     ├── Session / Runtime lifecycle
     ├── Frame / Stack / Activation
-    ├── InputTarget
+    ├── DataAuthority
     ├── DataAuthority
     └── failure unwind
 
@@ -181,7 +181,7 @@ cross-Subsystem business metadata
 默认不应进入 Shared State：
 
 ```text
-Frame / Stack / Activation / InputTarget
+Frame / Stack / Activation / DataAuthority
 Runtime lifecycle / failure state
 Renderer currentness / Data generation/profile
 Input retained state / Interest Registry
@@ -1662,7 +1662,7 @@ Shared State binding loss 只产生该 logical plane 的 binding/subscription fa
 
 Main 不持有具体 State Collections/Records，也不解释 namespace/value/initial baseline。
 
-SharedStateAuthority 不读取 Frame/Activation/InputTarget，也不把这些 Main facts 作为 read/commit/subscription admission 条件。
+SharedStateAuthority 不读取 Frame/Activation/DataAuthority，也不把这些 Main facts 作为 read/commit/subscription admission 条件。
 
 Renderer v1 不直接成为 Shared State client：
 
@@ -2321,7 +2321,7 @@ business Runtime may start before Shared State initialization
 21. 所有既有 key/value/request/session resource 受明确 hard limits；精确 wire size/depth accounting 属 formal contract closure，并必须允许等价 streaming/one-pass counting；
 22. `read(keys)` 使用完整 Record identities，并返回一致 logical current snapshot；内部 MAY capture immutable refs，author-visible representation 仍须 detached/immutable；
 23. 每个 write target 必须且只能有一个 caller-observed Record version condition；Authority 原子执行 condition check + all writes；
-24. Shared State request/transaction admission 不依赖 Frame/Activation/InputTarget；`state.commit()` 不受 Frame mutation gate支配；
+24. Shared State request/transaction admission 不依赖 Frame/Activation/DataAuthority；`state.commit()` 不受 Frame mutation gate支配；
 25. semantic validation 在每个不可信边界必须有明确 owner；trusted validated representation MAY 沿内部路径复用，不要求 SDK/binding/Authority 重复等价 deep validation；
 26. JsonValue validity、depth、size accounting 与 detach SHOULD 可融合为 bounded traversal；Authority serialized mutation path SHOULD 只承担 authority-sensitive metadata/reference work；
 27. stale condition → `CONFLICT` + zero write；successful deep-equal put 仍推进 version/revision；

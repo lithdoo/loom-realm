@@ -1,14 +1,14 @@
 # Renderer ⇄ Subsystem Data Application Profile v1
 
-> 层级：正式契约 / Application Profile  
-> 状态：**Frozen / Not Implemented / Not Qualified**（原三-child Frozen baseline被ADR0037显式reopen并在 docs-only subject `4cbf620` 重新冻结为四-child `/1`）  
-> 唯一目标 Profile identity：`loomrealm.renderer-data/1`；版本：1  
-> Composition：Data Connection v1 + User Input v1 + Render Update v1 + Viewport State v1  
-> 依赖：[Connection v1](./renderer-subsystem-data-connection-v1.md) · [Input v1](./user-input-v1.md) · [Render v1](./render-update-v1.md) · [Viewport v1](./viewport-state-v1.md)  
-> Authority：[Control v1](./main-renderer-control-v1.md)；Conformance：[Profile v1 revision3](./renderer-data-profile-conformance-v1.md)；Decision：[ADR0037](../decisions/0037-direct-profile-v1-preimplementation-viewport-correction.md)（部分更新ADR0025/0036）  
-> 受保护完整原文：[原三-child Profile v1 baseline](./renderer-data-profile-v1-previewport-baseline.md)；[范围修复/逐项继承](../30-implementation/viewport-scope-repair-2026-09-16.md)。最近复核：2026-09-16
+> 层级：正式契约 / Application Profile
+> 状态：**Historical / Superseded / Frozen**（原三-child baseline 与首次发布前四-child修订仅作 provenance）
+> Historical identity：`loomrealm.renderer-data/1`；current profile 为 [`loomrealm.renderer-data/3`](./renderer-data-profile-v3.md)
+> Composition：Data Connection v1 + User Input v1 + Render Update v1 + Viewport State v1
+> 依赖：[Connection v1](./renderer-subsystem-data-connection-v1.md) · [Input v1](./user-input-v1.md) · [Render v1](./render-update-v1.md) · [Viewport v1](./viewport-state-v1.md)
+> Authority：[Control v1](./main-renderer-control-v1.md)；Conformance：[Profile v1 revision3](./renderer-data-profile-conformance-v1.md)；Decision：[ADR0037](../decisions/0037-direct-profile-v1-preimplementation-viewport-correction.md)（部分更新ADR0025/0036）
+> 受保护完整原文：[原三-child Profile v1 baseline](./renderer-data-profile-v1-previewport-baseline.md)；[范围修复/逐项继承](../30-implementation/viewport-scope-repair-2026-09-16.md)。最近复核：2026-11-29
 
-**本文件是一项显式治理的首次发布前 Frozen 设计纠正，绝不声称已发布系统可静默接受新的相同 identity。** 若兼容核查发现任何真实外部使用/共存义务，STOP direct reset并另行 version/migrate。当前旧三-child `/1`代码仍存在、候选修正尚未实现；不生产`/2`。以下 MUST 等为 Frozen 行为。代码尚未实现。
+**本文件只保存 `/1` 历史设计，不是 current implementation target。** 当前仓库只运行 Data `/3`，不协商或兼容 `/1`。以下 MUST 等保留当时冻结语义，不能覆盖 current contract index 或代码事实。
 
 **原文保全规则：** 原三-child 完整基线是本修订的历史语义来源，而非另一个 current profile。它的 identity/authority、UTF-8 JSON encoding/Wire/parser representation、one-reader ordered demux、serialized writer、child handler outcome、independent ordering、fresh baseline 与 first-wins Data-local terminal继续适用。2026-10-30 pre-release correction 明确覆盖其 common byte/depth/member/string/queue capacity gates 和 capacity-triggered drop/retirement；这些历史数值不再是 current `/1` semantics。原文关于未来真实不同 profile identity 的 fresh-generation规则不变。
 

@@ -106,7 +106,7 @@ Native/full performance evidence使用冻结 Desktop/Hostra product path，而�
 - pixel/compositing correctness 与 memory results；
 - raw/sanitized evidence digest。
 
-`LOOMREALM_M15_FULL_QUALIFICATION=1` 或 canonical `test:m15:hostra:full` 进入 full profile；普通 PR delta 使用 reduced profile。改变 profile/harness/threshold/validator 属于 qualification-input change，必须按 [Qualification 与 Subject](./qualification.md)重新判断 staleness。
+`LOOMREALM_M15_FULL_QUALIFICATION=1 node scripts/ci/run-capability.mjs desktop-full` 进入 full profile；普通 PR delta 使用 `desktop` reduced profile。改变 profile/harness/threshold/validator 属于 qualification-input change，必须按 [Qualification 与 Subject](./qualification.md)重新判断 staleness。
 
 ## Recorded closed-subject evidence
 

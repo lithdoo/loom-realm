@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 
 const root = new URL("../../", import.meta.url);
@@ -67,24 +67,6 @@ function buildRegressionStack() {
   // authority/product stack in its explicit dependency order before tests.
   npm("run", "build:shared-state-stack");
   npm("run", "build", "-w", "@loomrealm/fsdb-http");
-}
-
-async function packPublishable() {
-  for (const dir of ["packages", "game-libs"]) {
-    const entries = await readdir(new URL(`${dir}/`, root), { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const packagePath = new URL(`${dir}/${entry.name}/package.json`, root);
-      let pkg;
-      try {
-        pkg = JSON.parse(await readFile(packagePath, "utf8"));
-      } catch {
-        continue;
-      }
-      if (pkg.private || !pkg.name) continue;
-      npm("pack", "-w", pkg.name, "--dry-run");
-    }
-  }
 }
 
 function runDesktopTests() {
@@ -188,7 +170,7 @@ const capabilities = {
   },
 
   async pack() {
-    await packPublishable();
+    npm("run", "release:check");
   },
 
   async "full-linux"() {

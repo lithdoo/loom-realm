@@ -17,8 +17,8 @@ test("manifest keeps the frozen dependency and export boundary", async () => {
     await readFile(new URL("../package.json", import.meta.url), "utf8"),
   );
   assert.deepEqual(manifest.dependencies, {
-    "@loomrealm/foundation": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0",
+    "@loomrealm/foundation": manifest.version,
+    "@loomrealm/wire": manifest.version,
   });
   assert.deepEqual(Object.keys(manifest.exports), ["."]);
   assert.equal(manifest.sideEffects, false);

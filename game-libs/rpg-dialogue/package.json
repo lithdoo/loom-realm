@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm-game/rpg-dialogue",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "RPG dialogue v1 semantic control port and browser presentation",
   "main": "./dist/index.js",
@@ -14,7 +14,8 @@
     "./browser/rpg-dialogue.browser.css": "./dist/browser/rpg-dialogue.browser.css"
   },
   "files": [
-    "dist/"
+    "dist/",
+    "README.md"
   ],
   "sideEffects": [
     "./dist/browser/rpg-dialogue.browser.js",
@@ -28,12 +29,25 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@loomrealm/subsystem": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0"
+    "@loomrealm/subsystem": "0.1.0-beta.0",
+    "@loomrealm/wire": "0.1.0-beta.0"
   },
   "devDependencies": {
-    "@loomrealm/renderer": "0.1.0-alpha.0",
+    "@loomrealm/renderer": "0.1.0-beta.0",
     "esbuild": "0.25.9",
     "typescript": "5.9.2"
-  }
+  },
+  "license": "UNLICENSED",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lithdoo/loom-realm.git",
+    "directory": "game-libs/rpg-dialogue"
+  },
+  "bugs": {
+    "url": "https://github.com/lithdoo/loom-realm/issues"
+  },
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/game-libs/rpg-dialogue#readme"
 }

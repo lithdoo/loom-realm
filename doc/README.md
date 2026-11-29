@@ -31,4 +31,4 @@ Issue → PR
 - 已完成 plan/review/draft 若没有不可替代证据，默认由 Git 历史保存，不长期留在工作树。
 - 删除或迁移文档前必须迁移仍有效事实并检查引用。
 
-本地验证：`npm run docs:check-links`、`npm run docs:build`。两项都通过后才能声称文档结构交付完成。
+本地验证：`npm run docs:check`、`npm run docs:build`。前者覆盖仓库内 tracked 与 non-ignored untracked Markdown（包括 package/app/game-lib README）的相对链接和可执行代码块中的 `npm run` 命令，VitePress 构建覆盖 `doc/` 站点；两项都通过后才能声称文档结构交付完成，但协议/实现一致性仍须由 current code、contract tests 与 qualification 共同证明。

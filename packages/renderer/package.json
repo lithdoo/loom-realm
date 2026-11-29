@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/renderer",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "Minimal LoomRealm Renderer role authority holder.",
   "main": "./dist/index.js",
@@ -24,30 +24,40 @@
       "import": "./dist/browser-window.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "prebuild": "npm run build -w @loomrealm/fsdb",
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-alpha.0",
-    "@loomrealm/fsdb": "0.1.0-alpha.0",
-    "@loomrealm/data": "0.1.0-alpha.0",
-    "@loomrealm/platform-ports": "0.1.0-alpha.0",
-    "@loomrealm/renderer-control": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0"
+    "@loomrealm/foundation": "0.1.0-beta.0",
+    "@loomrealm/fsdb": "0.1.0-beta.0",
+    "@loomrealm/data": "0.1.0-beta.0",
+    "@loomrealm/platform-ports": "0.1.0-beta.0",
+    "@loomrealm/renderer-control": "0.1.0-beta.0",
+    "@loomrealm/wire": "0.1.0-beta.0"
   },
   "devDependencies": {
     "typescript": "^5.5.0"
   },
-  "engines": { "node": ">=20" },
-  "publishConfig": { "access": "public" },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lithdoo/loom-realm.git",
     "directory": "packages/renderer"
   },
-  "bugs": { "url": "https://github.com/lithdoo/loom-realm/issues" },
-  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/renderer#readme"
+  "bugs": {
+    "url": "https://github.com/lithdoo/loom-realm/issues"
+  },
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/renderer#readme",
+  "license": "UNLICENSED"
 }

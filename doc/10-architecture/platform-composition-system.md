@@ -1,17 +1,17 @@
 # 平台组合系统
 
-> 层级：系统架构  
-> 状态：Active Design  
-> 稳定程度：M9/M11/M12/M13/M14/M15 current qualification Closed；Shared State v1 implemented / qualified；Session Events v1 logical semantics + current runtime integration profile implemented / qualified；PWA M16/M17 implemented with independent gate
-> 主要定义：跨平台 physical composition、Launcher PREPARE、Runtime/Renderer/Data/Content/Shared State/Session Events/Web presentation placement  
-> 依赖：[系统架构总览](./system-overview.md)、[Shared State](./shared-state-system.md)、[Session Events](./session-events-system.md)、[渲染系统](./rendering-system.md)  
-> 正式化：[Shared State v1](../15-contracts/shared-state-v1.md)、[Session Events v1](../15-contracts/session-events-v1.md)、[Session Events Runtime Integration Profile v1](../15-contracts/session-events-runtime-profile-v1.md)、[Web Presentation Config v1](../15-contracts/web-presentation-config-v1.md)、[Web Presentation API v1](../15-contracts/web-presentation-api-v1.md)  
-> 相关：[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)、[ADR 0032](../decisions/0032-game-library-example-boundary.md)、[ADR 0034](../decisions/0034-hostra-owned-desktop-composition.md)  
+> 层级：系统架构
+> 状态：Active Design
+> 稳定程度：Current Hostra/PWA realization implemented / qualified；Shared State v1 与 Session Events v1 implemented / qualified
+> 主要定义：跨平台 physical composition、Launcher PREPARE、Runtime/Renderer/Data/Content/Shared State/Session Events/Web presentation placement
+> 依赖：[系统架构总览](./system-overview.md)、[Shared State](./shared-state-system.md)、[Session Events](./session-events-system.md)、[渲染系统](./rendering-system.md)
+> 正式化：[Shared State v1](../15-contracts/shared-state-v1.md)、[Session Events v1](../15-contracts/session-events-v1.md)、[Session Events Runtime Integration Profile v1](../15-contracts/session-events-runtime-profile-v1.md)、[Renderer Data Profile v3](../15-contracts/renderer-data-profile-v3.md)、[Web Presentation Config v1](../15-contracts/web-presentation-config-v1.md)、[Web Presentation API v3](../15-contracts/web-presentation-api-v3.md)
+> 相关：[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)、[ADR 0032](../decisions/0032-game-library-example-boundary.md)、[ADR 0034](../decisions/0034-hostra-owned-desktop-composition.md)
 > 最近复核：2026-10-13
 
 本文回答：**同一套 LoomRealm logical application semantics 如何在 Hostra / PWA 上被完整准备、组合并运行。** Platform 是 physical composition boundary，不是 universal application authority/service locator。
 
-Milestone live status 由 [`roadmap.md`](../30-implementation/roadmap.md) 汇总；M11/M14/M15 formal status/evidence 分别只由对应 qualification ledger 维护。M15 exact physical realization 由 ADR 0034 + Desktop composition SSOT 拥有，formal closure 只由 M15 ledger 签署。
+本文只描述当前稳定 topology。工作进度由 GitHub Issue/PR 管理；历史 milestone/qualification ledger 仅作 provenance，不是 live status SSOT。
 
 ---
 
@@ -67,8 +67,8 @@ Business Web presentation
 WebPresentationConfigV1
 → Window-level JS/CSS startup declaration
 
-Web Presentation API v1
-→ Window-local context/data/resource ABI
+Web Presentation API v3
+→ Window-local context/data/resource ABI + trusted Event publication
 ```
 
 Reusable game libraries/concrete games位于 Platform 逻辑之上；Platform app不拥有 map/menu/dialogue 等业务语义，也不解释 Shared State namespace/value 或 Session Event channel/type。
@@ -360,7 +360,7 @@ When browser Realm executes business code, trusted Content/Data/State/Event phys
 
 ---
 
-## 5. M13 Presentation Startup
+## 5. Presentation Startup
 
 ```text
 product-private Config source
@@ -371,13 +371,13 @@ product-private Config source
 → presentation start
 ```
 
-M13不建立 ESM/dynamic component loader、second registry或 universal presentation port。
+Presentation startup不建立 ESM/dynamic component loader、second registry或 universal presentation port。
 
 Presentation startup MUST NOT become Shared State authority or Session Events Hub bootstrap；这些 Session services READY 已属于 business Runtime bootstrap barrier。
 
 ---
 
-## 6. M13 Runtime Presentation Integration
+## 6. Runtime Presentation Integration
 
 Platform composition不拥有新的 presentation currentness state。Renderer继续只依据：
 
@@ -405,21 +405,21 @@ Session Event也不直接投影 Renderer。业务如果需要 presentation effec
 
 Shared State 不保存 RenderDomain、animation、DOM/presentation state；这些继续由 Subsystem/Renderer/Business Web presentation 各自拥有。
 
-精确 identity/reconnect/receiver/resource/failure semantics由 Rendering + Web Presentation API v1拥有。
+精确 identity/reconnect/receiver/resource/failure semantics由 Rendering + Web Presentation API v3拥有。
 
 ---
 
-## 7. M14 Game Consumer Placement
+## 7. Game Consumer Placement
 
 ```text
-examples/essentials-v21.1
-    consumes
-        ↓
-game-libs/map
-    @loomrealm-game/map
+External PokeMan product
+    consumes LoomRealm framework packages and reusable game libraries
+
+LoomRealm repository
+    does not ship or own Map/Battle product packages or PokeMan examples
 ```
 
-Platform不拥有 map schema，也不负责 RMXP source translation。Preparation只 materialize first-slice当前实际消费的 Map/Tileset facts和 raw resources。
+Platform不拥有 map/battle schema，也不负责 PokeMan/RMXP source translation。PokeMan 的具体 Content preparation 与游戏产品组合由外部 PokeMan 仓库维护；LoomRealm 只维护通用 framework、contract 和 reusable library boundary。
 
 Shared State 是 shared mutable business-state capability，不把 imported Content definition 改写成 mutable State authority。Immutable map/content definition、decoded cache、local task progress默认都不进入 Shared State。
 
@@ -427,7 +427,7 @@ Session Events也不把 map/dialogue/battle channel/type vocabulary提升为 Pla
 
 Save/Load workflow 同样不属于 Platform/Shared State bootstrap：具体游戏若实现存档 Subsystem，由该 business code 自行消费 persistence capability，并使用公开 SharedStateClient 读写业务事实。
 
-M14 test-owned Chromium harness不是 production Host；真实 Hostra shell/BrowserWindow/physical input/reload-shutdown属于 M15。
+仓库内 test-owned Chromium harness 不是 production Host；真实 Hostra shell/BrowserWindow/reload/shutdown 由 Desktop product composition 验证。
 
 ---
 
@@ -472,7 +472,7 @@ LoomRealm Desktop plain Node process
 └─ Runtime Session-service bindings
 ```
 
-Frozen M15 external host baseline由 current recomposition SSOT拥有：
+Frozen external Hostra baseline由 current recomposition SSOT拥有：
 
 ```text
 hostra@1.0.1-beta.1
@@ -481,7 +481,7 @@ bundled Electron 44.1.1
 shutdown grace 1000 ms
 ```
 
-Shared State placement shown here is the current implemented v1 realization。SessionEventHub placement + dedicated Runtime Events WebSocket profile are frozen target design but尚未实现/qualified；它们不 retroactively 扩张历史 M15 evidence。
+Shared State 与 SessionEventHub placement、dedicated Runtime Events WebSocket profile 都是当前 implemented / qualified realization。历史 qualification 只证明其 exact subject，不限制当前实现状态的代码事实。
 
 Per Runtime current Session Events binding：
 
@@ -506,11 +506,11 @@ hostra.event
 
 它不是 Renderer Control/Data/Content/Shared State/Session Events application bus。
 
-历史 ADR 0033 的 `Electron main → ELECTRON_RUN_AS_NODE Runner` 只描述 direct-Electron embedding compatibility；ADR 0034 已 supersede 该 embedding assumption for canonical M15。
+历史 ADR 0033 的 `Electron main → ELECTRON_RUN_AS_NODE Runner` 只描述 direct-Electron embedding compatibility；ADR 0034 已 supersede 该 embedding assumption for canonical Hostra Desktop composition。
 
 ### Document/bootstrap physical facts
 
-Hostra BrowserWindow导航到 LoomRealm loopback trusted shell。M15保持：
+Hostra BrowserWindow导航到 LoomRealm loopback trusted shell。当前实现保持：
 
 ```text
 same Hostra physical Window across reload
@@ -698,24 +698,7 @@ generic local web-server/WebSocket/message-broker framework
 
 ---
 
-## 12. Milestone Placement
-
-```text
-M12 Content
-→ M13 Web Presentation
-→ M14 Map Game Library + First Real Game
-→ M15 Hostra-owned Desktop Full E2E
-→ M16 PWA Runtime
-→ M17 PWA Full E2E / Equivalence
-```
-
-Shared State 是独立 implementation/qualification track；Session Events 同样是独立 implementation/qualification track。Frozen Session Events contract/runtime profile 不 retroactively 修改既有 M10–M17 claims。
-
-Current status summary 见 [`roadmap.md`](../30-implementation/roadmap.md)。M15 physical composition remains frozen and implemented, and its current formal qualification is Closed；historical direct-Electron evidence does not own the claim。M16/M17 PWA physical profile is implemented and covered by its independent qualification gate；Session Events additive profile is implemented and qualified by [exact-subject evidence](../30-implementation/session-events-v1-qualification.md)。
-
----
-
-## 13. Final Invariants
+## 12. Final Invariants
 
 1. Launcher/launch profile拥有 Runtime executable preparation；presentation startup独立；
 2. Game Entry validation包含 optional Shared State document；Session Events不增加 event history/channel registry Game document；
@@ -728,7 +711,7 @@ Current status summary 见 [`roadmap.md`](../30-implementation/roadmap.md)。M15
 9. LoomRealm Desktop是 plain Node HOSTRA_SUBCMD，只拥有 LoomRealm physical realizations；
 10. Hostra RPC保持 host-control only；State/Event不得复用 Hostra RPC作为 generic application bus；
 11. Control、Renderer Data、Shared State、Session Events、Content保持 capability/authority separation；
-12. State/Event operations不依赖 Frame/Activation/InputTarget，也不受 Frame mutation gate支配；
+12. State/Event operations不依赖 Frame/Activation/DataAuthority，也不受 Frame mutation gate支配；
 13. Runtime-scoped State/Event logical clients独立于 replaceable physical bindings；
 14. Event source由Runtime binding派生，channel exact routing，type不参与v1 filtering；
 15. Event subscribe只返回live handle；pre-visible terminal rejects，one subscription one serial lane，terminal通过closed可观察；

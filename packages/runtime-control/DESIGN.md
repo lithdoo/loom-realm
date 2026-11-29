@@ -1,13 +1,13 @@
 # `@loomrealm/runtime-control` 设计
 
 > 状态：Implemented Baseline / Core Contract Frozen（Stage A–I local closure complete）
-> 阶段：M3 Runtime Control first implementation baseline  
-> 最近复核：2026-08-21  
-> 目标：把 Subsystem Control v1、Frame / Call v1 与 Runtime Control Application Profile v1 落成可执行、可测试、transport-independent 的协议 mechanics；不拥有 Main Frame/Stack authority，也不拥有 Subsystem business authority。  
-> 正式 Profile：[Runtime Control Application Profile v1](../../doc/15-contracts/runtime-control-profile-v1.md)  
-> Control：[Subsystem Control Protocol v1](../../doc/15-contracts/subsystem-control-protocol-v1.md)  
-> Frame：[Frame / Call Protocol v1](../../doc/15-contracts/frame-call-protocol-v1.md)  
-> 首次实现前收口：[ADR 0021](../../doc/decisions/0021-runtime-control-preimplementation-closure.md)  
+> 阶段：M3 Runtime Control first implementation baseline
+> 最近复核：2026-08-21
+> 目标：把 Subsystem Control v1、Frame / Call v1 与 Runtime Control Application Profile v1 落成可执行、可测试、transport-independent 的协议 mechanics；不拥有 Main Frame/Stack authority，也不拥有 Subsystem business authority。
+> 正式 Profile：[Runtime Control Application Profile v1](../../doc/15-contracts/runtime-control-profile-v1.md)
+> Control：[Subsystem Control Protocol v1](../../doc/15-contracts/subsystem-control-protocol-v1.md)
+> Frame：[Frame / Call Protocol v1](../../doc/15-contracts/frame-call-protocol-v1.md)
+> 首次实现前收口：[ADR 0021](../../doc/decisions/0021-runtime-control-preimplementation-closure.md)
 > 实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)
 
 核心原则：
@@ -101,10 +101,10 @@ Main Runtime Registry / Supervisor
 Launch Attempt Registry
 bootstrap token storage/minting
 Main Frame Registry / Stack / Activation allocation
-InputTarget publication
+Renderer Control/DataAuthority publication
 Runtime failure unwind authority commit
 Subsystem business Frame object model
-ordinary input dispatch
+Presentation Event/business callback dispatch
 Subsystem author API
 Renderer/Data/User Input/Render/Content authority
 WebSocket / MessagePort establishment
@@ -175,7 +175,7 @@ Package metadata baseline：
 
 ```text
 name = @loomrealm/runtime-control
-version = 0.1.0-alpha.0
+version = 0.1.0-beta.0
 ESM
 Node >= 20
 browser-compatible source
@@ -395,7 +395,7 @@ export type RuntimeControlTerminal =
   | { readonly kind: "local-fatal"; readonly cause: unknown };
 ```
 
-Stable compatibility facts：union `kind`、semantic error code/data、Request method、terminal category。  
+Stable compatibility facts：union `kind`、semantic error code/data、Request method、terminal category。
 Non-contractual diagnostics：human message、stack wording、`cause` concrete type/text。
 
 `RuntimeControlScheduler.schedule()` cancel function MUST be idempotent；callback executes at most once unless cancelled first。
@@ -775,7 +775,7 @@ Subsystem → Main
 
 Runtime Control owns：schema/direction/limits/error-envelope/correlation/deadline/late-response/protocol-side call-return mutation gate。
 
-Runtime Control does NOT own：Frame/Activation allocation、Main Stack、InputTarget、call/return acceptance transaction、failure unwind、ordinary input dispatch/business continuation。
+Runtime Control does NOT own：Frame/Activation allocation、Main Stack、Renderer/DataAuthority publication、call/return acceptance transaction、failure unwind、Presentation Event dispatch/business continuation。
 
 Semantic classification：
 
@@ -1099,7 +1099,7 @@ A local second mutation attempt is not sent and is a trusted-integration state v
 
 Only recoverable pre-commit semantic error leaves the old Activation potentially usable according to Frozen Frame semantics。
 
-Runtime Control cannot stop ordinary input dispatch；M4 `@loomrealm/subsystem/host` maps mutation pending into input/business continuation gating。
+Runtime Control cannot stop Presentation Event/business callback dispatch；`@loomrealm/subsystem/host` maps mutation pending into local business continuation gating。
 
 Fatal/timeout/terminal MUST NOT re-enter old business continuation。
 
@@ -1330,10 +1330,10 @@ M3 does not build fake role authority to claim M4/M5 qualification。
 Main Runtime Registry / Supervisor
 Frame Stack implementation
 Activation allocation
-InputTarget
+Renderer/DataAuthority publication
 Runtime failure unwind implementation
 Subsystem business SDK
-ordinary input dispatch
+Presentation Event/business callback dispatch
 Renderer/Data protocols
 Platform transport establishment
 WebSocket/MessagePort adapter
@@ -1393,7 +1393,7 @@ failure
 19. afterResponse/handler unexpected throw is local-fatal，never semantic/business error；
 20. finite deadline covers writer/send + Response wait；pending settlement first-wins；
 21. timeout/loss ambiguous for Frame mutation；no retry；late Response diagnostics only；
-22. call/return pending gate is protocol-side；ordinary input/business gate belongs Subsystem Host；
+22. call/return pending gate is protocol-side；Presentation Event/business callback gate belongs Subsystem Host；
 23. terminal first-wins、immutable、pending settle once、close idempotent；
 24. protocol corruption cannot become business FrameFailure；
 25. Main/Subsystem Host are role consumers；business author only imports `@loomrealm/subsystem`；

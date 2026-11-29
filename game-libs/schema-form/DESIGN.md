@@ -1,7 +1,7 @@
 # Schema Form v1 Design
 
-> 层级：`@loomrealm-game/schema-form` module / Presentation contract  
-> 状态：Active / Normative / Frozen  
+> 层级：`@loomrealm-game/schema-form` module / Presentation contract
+> 状态：Active / Normative / Frozen
 > 稳定程度：Frozen
 
 本文定义 Schema Form v1 的 public declaration/API、canonical value/validation semantics、interaction lifetime、RenderData projection 与 browser Presentation contract。
@@ -1019,22 +1019,21 @@ For Change/Submit/Restore, `data.values` must contain exactly the schema field-k
 Schema Form consumes existing generic contracts：
 
 ```text
-WebPresentationContext.emitCustomEvent(name, data)
+WebPresentationContext.emitCustomEvent(name, data, options)
 → Renderer-bound node provenance/currentness
-→ x.loomrealm.web-presentation.event
-→ User Input targeted delivery
-→ caller Subsystem Frame listener
+→ owner-only Session Events publication by default
+→ caller-owned Session Event subscription
 ```
 
 Normative platform references：
 
-- [Web Presentation API v1](../../doc/15-contracts/web-presentation-api-v1.md)
-- [User Input v1](../../doc/15-contracts/user-input-v1.md)
+- [Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md)
+- [Session Events v1](../../doc/15-contracts/session-events-v1.md)
 - [Render Update v1](../../doc/15-contracts/render-update-v1.md)
 
-Schema Form does not add Renderer wire kinds, RenderDomain operations, InputListener priority, InputTarget authority, new Subsystem definitions or alternate `frame.call()` paths.
+Schema Form does not add Renderer wire kinds, RenderDomain operations, Presentation routing authority, new Subsystem definitions or alternate `frame.call()` paths.
 
-Modal browser event blocking is separate from semantic custom-event delivery; both remain within existing Presentation/Input architecture.
+Modal browser event blocking is separate from semantic custom-event delivery; both remain within existing Presentation/Session Events architecture.
 
 ## 18. Explicit v1 exclusions
 

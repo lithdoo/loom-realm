@@ -8,7 +8,7 @@ const read = async (relative) => (await readFile(new URL(relative, root), "utf8"
 
 test("active workflow surface is compact and product-neutral", async () => {
   const files = (await readdir(new URL(".github/workflows/", root))).sort();
-  assert.deepEqual(files, ["ci.yml", "deploy-pages.yml", "full-qualification.yml"]);
+  assert.deepEqual(files, ["ci.yml", "deploy-pages.yml", "full-qualification.yml", "release-beta.yml"]);
   assert.ok(files.every((name) => !/^m\d+/i.test(name)));
   for (const former of ["runner-diagnostics.yml", "deploy-pokeman-staging.yml", "pokeman-staging-qualification.yml"]) {
     assert.ok(!files.includes(former));

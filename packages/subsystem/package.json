@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/subsystem",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "Platform-neutral LoomRealm Subsystem author SDK and trusted host integration.",
   "main": "./dist/index.js",
@@ -18,7 +18,8 @@
   },
   "files": [
     "dist",
-    "DESIGN.md"
+    "DESIGN.md",
+    "README.md"
   ],
   "scripts": {
     "prebuild": "npm run build -w @loomrealm/fsdb",
@@ -26,16 +27,16 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/data": "0.1.0-alpha.0",
-    "@loomrealm/fsdb": "0.1.0-alpha.0",
-    "@loomrealm/platform-ports": "0.1.0-alpha.0",
-    "@loomrealm/shared-state": "0.1.0-alpha.0",
-    "@loomrealm/session-events": "0.1.0-alpha.0",
-    "@loomrealm/runtime-control": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0"
+    "@loomrealm/data": "0.1.0-beta.0",
+    "@loomrealm/fsdb": "0.1.0-beta.0",
+    "@loomrealm/platform-ports": "0.1.0-beta.0",
+    "@loomrealm/shared-state": "0.1.0-beta.0",
+    "@loomrealm/session-events": "0.1.0-beta.0",
+    "@loomrealm/runtime-control": "0.1.0-beta.0",
+    "@loomrealm/wire": "0.1.0-beta.0"
   },
   "devDependencies": {
-    "@loomrealm/foundation": "0.1.0-alpha.0",
+    "@loomrealm/foundation": "0.1.0-beta.0",
     "typescript": "^5.5.0"
   },
   "engines": {
@@ -52,5 +53,6 @@
   "bugs": {
     "url": "https://github.com/lithdoo/loom-realm/issues"
   },
-  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/subsystem#readme"
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/subsystem#readme",
+  "license": "UNLICENSED"
 }

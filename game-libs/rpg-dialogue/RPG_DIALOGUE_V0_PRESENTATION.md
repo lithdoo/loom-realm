@@ -1,9 +1,9 @@
 # RPG Dialogue v0 Presentation
 
-> 层级：`@loomrealm-game/rpg-dialogue` Presentation / Interaction ABI  
-> 状态：Active / Normative / Frozen  
-> 稳定程度：Frozen  
-> 依赖：[RPG Dialogue v0 API](./RPG_DIALOGUE_V0_API.md)、[Web Presentation API v1](../../doc/15-contracts/web-presentation-api-v1.md)、[Render Update v1](../../doc/15-contracts/render-update-v1.md)
+> 层级：`@loomrealm-game/rpg-dialogue` Presentation / Interaction ABI
+> 状态：Compatibility Baseline / Frozen；current package contract 为 [RPG Dialogue v1](./RPG_DIALOGUE_V1_API.md)
+> 稳定程度：Frozen compatibility surface
+> 依赖：[RPG Dialogue v0 API](./RPG_DIALOGUE_V0_API.md)、[Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md)、[Render Update v1](../../doc/15-contracts/render-update-v1.md)
 
 本文定义 RPG Dialogue v0 的 canonical Render Tree、`attrs/data` ownership、WebComponent local state 与双向 interaction event contract。
 
@@ -563,7 +563,7 @@ retained update: visible=true
 → render.event: scroll-to-latest
 ```
 
-依赖 Web Presentation API v1 的 retained-before-event ordering。
+依赖 Web Presentation API v3 保留的 retained-before-event ordering。
 
 History 的 pixel scroll、focus、virtualization 与 animation 都是 WC-local state。
 
@@ -711,7 +711,7 @@ CLOSED 后 RenderDomain 已关闭，不再存在 control hint projection。
 
 ## 14. WebComponent lifecycle requirements
 
-Web Presentation API v1 的 retained materialization order 是：
+Web Presentation API v3 的 retained materialization order 是：
 
 ```text
 construct

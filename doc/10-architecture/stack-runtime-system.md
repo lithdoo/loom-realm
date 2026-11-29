@@ -1,328 +1,154 @@
 # 栈式运行系统
 
-> 层级：系统架构  
-> 状态：Active Design  
-> 稳定程度：Evolving  
-> 主要定义：调用栈、Frame 生命周期、Activation、事务提交、Runtime failure unwind 与 ordinary InputTarget  
-> 依赖：[系统架构总览](./system-overview.md)、[运行承载系统](./runtime-hosting-system.md)  
-> 正式化：[Frame / Call Protocol v1](../15-contracts/frame-call-protocol-v1.md)  
-> 被以下文档使用：[Subsystem 模型](./subsystem-model.md)、[运行时启动系统](./runtime-bootstrap-system.md)  
-> 最近复核：2026-08-19
+> 层级：系统架构
+> 状态：Active Design
+> 稳定程度：Implemented / Qualified
+> 主要定义：调用栈、Frame 生命周期、Activation、事务提交、Renderer projection 与 Runtime failure unwind
+> 正式化：[Frame / Call Protocol v1](../15-contracts/frame-call-protocol-v1.md)、[Renderer Control v2](../15-contracts/main-renderer-control-v2.md)
+> 最近复核：2026-11-29
 
-本文是 Frame/Stack 的架构事实源；精确 wire/error/deadline/conformance 由 Frozen Frame / Call v1 定义。
+本文描述当前 Frame/Stack authority；精确 wire/error/deadline/conformance 由 Frame/Call v1 定义。旧 Framework `InputTarget` 已从 Control v2 和 Main current model 移除。
 
----
+## 1. Authority 与 Identity
 
-## 1. Goal
-
-为多个独立 Subsystem提供单一 LIFO call / ordinary input control-flow model。
+Main 唯一拥有：
 
 ```text
-Frame
-    = Main-owned call/input context
-```
-
-Frame不拥有 Runtime/Data/Render lifecycle。
-
----
-
-## 2. Authority
-
-Main唯一拥有：
-
-```text
-frameId
-Frame→subsystemKey
-callerFrameId
+frameId / subsystemKey / callerFrameId
 Frame lifecycle/outcome
-Stack
-Activation
-InputTarget
+LIFO Stack
+Activation epoch
 normal transaction serialization
+Renderer Control stack projection
 failure unwind
 ```
 
-Subsystem只维护 local Context/mutation gate；Renderer只观察 committed projection。
+Subsystem 只维护 local Frame context/mutation gate；Renderer 只观察 committed Control v2 projection。PID、Worker、connection、RenderDomain 或 DOM identity 不能替代 Frame identity。
 
----
+`frameId` 与 `activationId` 在 Session 内 unique/never reused；`callerFrameId` 和 `subsystemKey` 对一 Frame immutable。
 
-## 3. Identity
-
-```text
-frameId       Session-scoped unique / never reused
-activationId  Session-scoped unique / never reused
-callerFrameId immutable
-subsystemKey  immutable per Frame
-```
-
-PID/Worker/Connection/Render identity不能代替 Frame identity。
-
----
-
-## 4. Lifecycle
+## 2. Lifecycle
 
 ```text
-starting
-active
-suspended
-closing
-closed
+starting → active ⇄ suspended → closing → closed
 ```
 
-稳定状态：
+稳定状态：Stack empty，或 exactly one active Frame = Stack Top，所有更低 live Frames suspended。Transaction/recovery gap 中可以暂时 zero active。
 
-```text
-Stack empty
-OR
-exactly one active Frame = Stack Top
-all lower live Frames suspended
-```
+Active Frame 有 exactly one current Activation；其他 lifecycle 无 current Activation。Activation 是当前 Frame work 与 call/return continuation 的 fresh epoch，不是 resumable token。
 
-transaction/recovery gap中 MAY暂时 zero active。
-
-active Frame有 exactly one current Activation；其他 lifecycle无 current Activation。
-
----
-
-## 5. Activation
-
-Activation 是一次 ordinary-input/call-return authority epoch。
-
-```text
-first activation fresh
-child-call acceptance revokes caller activation permanently
-resume uses fresh activation
-revoked activation never valid again
-```
-
-Activation不是 resumable token。
-
----
-
-## 6. InputTarget
-
-Main current ordinary input authority：
-
-```text
-InputTarget = null
-OR
-{subsystemKey, frameId, activationId}
-```
-
-非空 target必须引用 active Stack Top/current Activation。
-
-`active + InputTarget=null` 合法，用于已 commit但尚未完成 publication/transaction barrier等场景。
-
-Renderer不得从 focus/Interest/Render state自行创建 target。
-
----
-
-## 7. Initial Frame
+## 3. Initial Frame
 
 ```text
 allocate F0 starting
-Stack=[F0]
-InputTarget=null
+Stack = [F0]
 → frame.initialize ACK
 → mint A0
 → frame.activate(F0,A0) ACK
 → commit F0 active/A0
-→ publish InputTarget F0/A0
+→ publish Control v2 stack snapshot
 ```
 
-ACK-before-publication。
+ACK-before-publication。Renderer 只有在 committed snapshot 后才能从 Top Frame 派生 trusted Presentation Event destination lease。
 
----
+## 4. Call Acceptance
 
-## 8. Call Acceptance
-
-稳定起点：
+从 `F1/A1 active Stack Top` 接受合法 call 时，Main 原子执行：
 
 ```text
-F1/A1 active Stack Top
-InputTarget=F1/A1
-```
-
-合法 call被 Main原子 accept：
-
-```text
-revoke A1
+revoke A1 permanently
 F1 → suspended(cause=child-call)
-allocate F2 starting/caller=F1
+allocate F2 starting / caller=F1
 push F2
-InputTarget=null
+commit/publish updated stack
 ```
 
-然后先完成 call Response，再进行 dependent Child initialize/activate。
+Main 先完成 call Response，再发 dependent child initialize/activate：
 
 ```text
 call Response
 → frame.initialize(F2)
-→ fresh A2
+→ mint A2
 → frame.activate(F2,A2) ACK
-→ publish F2/A2 InputTarget
+→ commit/publish F2 active/A2
 ```
 
-old A1永不恢复。
+Old A1 永不恢复。
 
----
+## 5. Return Acceptance
 
-## 9. Return Acceptance
-
-稳定起点：F2/A2 active Top。
-
-Main原子 accept return：
+从 `F2/A2 active Top` 接受 return 时：
 
 ```text
-store F2 outcome
+store immutable F2 outcome
 revoke A2
 F2 → closing
-InputTarget=null
+commit/publish
 ```
 
-先 return Response，再：
+先完成 return Response，再：
 
 ```text
 frame.close(F2) ACK
 → F2 closed/pop
 → mint fresh A3
 → frame.resume(F1,A3,F2,outcome) ACK
-→ F1 active/A3
-→ publish F1/A3 InputTarget
+→ commit/publish F1 active/A3
 ```
 
-Accepted outcome不可覆盖。
+Accepted outcome 不可覆盖或回滚。
 
----
+## 6. Administrative Suspend
 
-## 10. Administrative Suspend
+`frame.suspend` 是 Main explicit administrative operation，不用于 ordinary child call。Success 后 current Activation revoked，Frame 进入 `suspended(cause=administrative)`。v1 没有 generic normal reactivation；后续只 close/failure cleanup。
 
-`frame.suspend` 是 Main explicit administrative operation，不用于 ordinary child call。
-
-Success 后：
+## 7. Commit Evidence 与 Mutation Gate
 
 ```text
-revoke current Activation
-Frame → suspended(cause=administrative)
-InputTarget cannot reference old epoch
+Success Response → known committed
+Explicit Error   → contract-defined known no-commit or fatal
+Timeout/loss     → applied/not-applied ambiguous → Runtime failure
 ```
 
-v1无 generic normal reactivation；后续只 close/failure cleanup。
+无 application retry/replay/idempotency journal。Subsystem outbound `frame.call`/`frame.return` pending 时阻止第二个 control mutation；只有明确 recoverable pre-commit error 才能在仍 current 的 Activation 上继续。
 
----
+Main 必须 complete `frame.call` Response before child initialize/activate，complete `frame.return` Response before close/resume，避免依赖 same-Subsystem nested request reentrancy。
 
-## 11. Commit Evidence
+## 8. Runtime Failure Unwind
 
-state-changing Frame Request：
-
-```text
-Success Response
-    → known committed
-
-Explicit Error
-    → protocol-defined known no-commit or fatal
-
-Timeout/loss
-    → applied/not-applied ambiguous
-    → Runtime failure
-```
-
-No application retry/replay/idempotency journal。
-
----
-
-## 12. Mutation Gate
-
-Subsystem outbound `frame.call` / `frame.return` pending时必须：
-
-```text
-stop new ordinary input dispatch
-block second call/return
-```
-
-只有明确 recoverable pre-commit Error才可重新开放 current Activation。
-
-Runtime-fatal/ambiguous绝不恢复旧 epoch。
-
----
-
-## 13. Response-before-dependent-RPC
-
-Main MUST NOT依赖同一 Subsystem nested reverse request reentrancy。
-
-```text
-complete frame.call Response
-before Child initialize/activate
-
-complete frame.return Response
-before close/resume
-```
-
-这使 same-Subsystem recursion仍可使用简单 ordered dispatcher。
-
----
-
-## 14. Runtime Failure Unwind
-
-Runtime failure集合：
-
-```text
-failedRuntimeKeys
-```
-
-Main：
+Main 对 failed Runtime set：
 
 ```text
 find lowest live Frame whose subsystemKey failed
-→ that Frame = unwind root
-→ root..top whole suffix doomed
+→ root..top suffix doomed
 → cleanup Top→Bottom
 → failed Runtime Frames logical retire
 → healthy descendants best-effort close
 → cleanup failure may expand failed set
-→ repeat until fixed point
-→ preserve accepted root outcome if any
-→ otherwise synthesize SUBSYSTEM_RUNTIME_FAILED
-→ fresh resume direct healthy Caller or Stack empty
+→ repeat to fixed point
+→ preserve accepted root outcome, otherwise synthesize failure
+→ resume direct healthy caller with fresh Activation or leave Stack empty
 ```
 
-同一 Runtime在 Stack出现多次，取最低 occurrence。
+同一 Runtime 多次出现在 Stack 时取最低 occurrence。Renderer、Subsystem、Platform 不得自行计算 unwind root。
 
-Renderer/Subsystem/Platform不得自行计算 unwind root。
+## 9. Presentation / Render / Data Independence
 
----
-
-## 15. Input / Interest Boundary
-
-Main只拥有 InputTarget/Activation；Subsystem拥有 Frame-scoped Interest：
-
-```text
-Interest[F]
-```
-
-Frame suspension可保留 Interest[F]；fresh Activation可复用配置，但 old Activation Input State/Event不可复用。
-
-Interest不改变 Stack/Activation/InputTarget。
-
----
-
-## 16. Render / Data Independence
+Frame/Activation 只通过 Control v2 提供 current topology。Presentation Interest 由 Subsystem Frame-scoped listener 拥有；它不改变 Stack/Activation。Top Frame Event 必须同时满足 current Control lease、Data `/3` binding 和 Interest，old Activation Event 不能投递到 fresh Activation。
 
 ```text
 Frame create  != Data create
 Frame close   != Data retire
 Frame active  != Render visible
 Frame suspend != Render hidden
-Frame close   != Render destroy
+Frame close   != RenderDomain destroy
 ```
 
-Data reconnect不能证明 Frame RPC commit，也不能恢复 revoked Activation。
+Data reconnect 不能证明 Frame RPC commit，也不能恢复 revoked Activation。RenderDomain owner 决定 domain lifetime；Main 不以 Stack visibility 直接控制 DOM。
 
----
+## 10. SDK Projection
 
-## 17. SDK Projection Constraint
-
-高层 `@loomrealm/subsystem` 可以把 child call/return映射成 async continuation，但必须保留协议事实：
+`@loomrealm/subsystem` 可以把 child call/return 映射为 async continuation，但必须保留：
 
 ```text
 child terminal Outcome resolves call result
@@ -330,23 +156,17 @@ recoverable pre-commit rejection may reject
 Runtime-fatal/ambiguous must not re-enter business continuation
 ```
 
-SDK ergonomics不得弱化 Frame authority/commit semantics。
+## 11. Final Invariants
 
----
-
-## 18. Final Invariants
-
-1. Main是 Frame/Stack/Activation/InputTarget唯一公共 authority；
-2. Frame/Activation identity永不复用；
-3. stable Stack至多一个 active Top；
-4. first activate/resume都使用 fresh Activation；
-5. accepted call永久 revoke caller old Activation；
-6. accepted outcome不可回滚；
-7. Response-before-dependent-RPC；
-8. ACK-before-InputTarget publication；
-9. timeout/loss ambiguity Runtime-fatal/no retry；
-10. failure unwind取 failed Runtime最低 occurrence并处理 whole suffix；
-11. fresh final Caller resume；
-12. Interest可跨 Activation配置复用但不拥有 authority；
-13. Frame/Data/Render lifecycle独立；
-14. SDK不得把 Runtime-fatal变成可 catch 后继续的普通业务异常。
+1. Main 是 Frame/Stack/Activation 唯一公共 authority；
+2. Frame/Activation identity never reused；
+3. stable Stack 至多一个 active Top；
+4. first activate/resume 使用 fresh Activation；
+5. accepted call permanently revokes caller old Activation；
+6. accepted outcome cannot roll back；
+7. response-before-dependent-RPC and ACK-before-Control-publication；
+8. timeout/loss ambiguity is Runtime-fatal with no retry；
+9. failure unwind uses lowest failed occurrence and whole suffix；
+10. Presentation Interest does not own control authority；
+11. Frame/Data/Render lifetimes remain independent；
+12. SDK cannot turn Runtime-fatal into ordinary catch-and-continue business flow。

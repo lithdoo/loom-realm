@@ -1,0 +1,135 @@
+name: Beta Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_ref:
+        description: Commit SHA or ref to build
+        required: true
+        default: main
+        type: string
+      publish:
+        description: Publish npm packages and create the prerelease
+        required: true
+        default: false
+        type: boolean
+      allow_unlicensed_publish:
+        description: Explicitly authorize publishing UNLICENSED packages
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify release artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      sha: ${{ steps.metadata.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_ref }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-workspace
+        with:
+          node-version: 24
+      - name: Read release metadata
+        id: metadata
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          case "$version" in *-beta.*) ;; *) echo "Not a Beta version: $version" >&2; exit 1;; esac
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Require qualification for a publish run
+        if: inputs.publish
+        uses: actions/github-script@v8
+        env:
+          RELEASE_SHA: ${{ steps.metadata.outputs.sha }}
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 'full-qualification.yml',
+              head_sha: process.env.RELEASE_SHA,
+              status: 'completed',
+              per_page: 100,
+            });
+            const passed = data.workflow_runs.some(run => run.conclusion === 'success');
+            if (!passed) core.setFailed(`No successful Full Qualification run exists for ${process.env.RELEASE_SHA}`);
+      - name: Clean-build all products and verify packed packages
+        run: |
+          npm run release:build:all
+          node scripts/release/verify-packages.mjs --output artifacts/release/npm
+      - name: Verify documentation and production dependencies
+        run: |
+          npm audit
+          npm run docs:check
+          npm run docs:build
+      - name: Assemble product artifacts and checksums
+        shell: bash
+        env:
+          VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          tar -czf "artifacts/release/loomrealm-pwa-${VERSION}.tar.gz" -C apps/pwa/dist .
+          tar -czf "artifacts/release/loomrealm-desktop-composition-${VERSION}.tar.gz" -C apps/desktop/dist .
+          cd artifacts/release
+          sha256sum npm/*.tgz loomrealm-*.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loomrealm-${{ steps.metadata.outputs.version }}
+          path: artifacts/release
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish Beta
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: beta-release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.build.outputs.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: loomrealm-${{ needs.build.outputs.version }}
+          path: artifacts/release
+      - name: Publish package tarballs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          LOOMREALM_ALLOW_UNLICENSED_PUBLISH: ${{ inputs.allow_unlicensed_publish && '1' || '0' }}
+        run: node scripts/release/publish-packages.mjs
+      - name: Create prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: >-
+          gh release create "v${VERSION}"
+          artifacts/release/SHA256SUMS
+          artifacts/release/*.tar.gz
+          artifacts/release/npm/*.tgz
+          artifacts/release/npm/manifest.json
+          --target "${{ needs.build.outputs.sha }}"
+          --prerelease
+          --title "LoomRealm ${VERSION}"
+          --generate-notes

@@ -1,13 +1,13 @@
 # 运行承载系统
 
-> 层级：系统架构  
-> 状态：Active Design  
-> 稳定程度：Evolving；M6/M9 consumed RuntimeHosting boundaries implemented/qualified；Shared State binding target not implemented / not qualified  
-> 主要定义：Subsystem Runtime Container、PlatformLaunchPlan、Runner、Control/Frame/Input/Render/Content/Shared State 承载粒度、plan-bound RuntimeHosting / Supervisor，以及 Runtime-owned late Data provisioning handoff  
-> 依赖：[系统架构总览](./system-overview.md)、[平台组合系统](./platform-composition-system.md)、[Shared State](./shared-state-system.md)、[ADR 0020](../decisions/0020-game-entry-consumer-boundary.md)、[ADR 0026](../decisions/0026-session-scoped-platform-instance.md)、[ADR 0028](../decisions/0028-freeze-m9-desktop-data-broker-preimplementation.md)  
-> 相关：[ADR 0033](../decisions/0033-electron-hostra-run-as-node.md)、[ADR 0034](../decisions/0034-hostra-owned-desktop-composition.md)  
-> 被以下文档细化：[运行时启动系统](./runtime-bootstrap-system.md)、[栈式运行系统](./stack-runtime-system.md)、[Subsystem 模型](./subsystem-model.md)  
-> 正式化：[Subsystem Control v1](../15-contracts/subsystem-control-protocol-v1.md)、[Runtime Control Profile v1](../15-contracts/runtime-control-profile-v1.md)、[Frame / Call v1](../15-contracts/frame-call-protocol-v1.md)、[Shared State v1](../15-contracts/shared-state-v1.md)、[Hostra Game Launcher / Node Runner Profile v1](../15-contracts/nodejs-launcher-profile-v1.md)  
+> 层级：系统架构
+> 状态：Active Design
+> 稳定程度：Current RuntimeHosting、Shared State、Session Events 与 Data provisioning boundaries implemented / qualified
+> 主要定义：Subsystem Runtime Container、PlatformLaunchPlan、Runner、Control/Frame/Render/Content/Shared State/Session Events 承载粒度、plan-bound RuntimeHosting / Supervisor，以及 Runtime-owned late Data provisioning handoff
+> 依赖：[系统架构总览](./system-overview.md)、[平台组合系统](./platform-composition-system.md)、[Shared State](./shared-state-system.md)、[ADR 0020](../decisions/0020-game-entry-consumer-boundary.md)、[ADR 0026](../decisions/0026-session-scoped-platform-instance.md)、[ADR 0028](../decisions/0028-freeze-m9-desktop-data-broker-preimplementation.md)
+> 相关：[ADR 0033](../decisions/0033-electron-hostra-run-as-node.md)、[ADR 0034](../decisions/0034-hostra-owned-desktop-composition.md)
+> 被以下文档细化：[运行时启动系统](./runtime-bootstrap-system.md)、[栈式运行系统](./stack-runtime-system.md)、[Subsystem 模型](./subsystem-model.md)
+> 正式化：[Subsystem Control v1](../15-contracts/subsystem-control-protocol-v1.md)、[Runtime Control Profile v1](../15-contracts/runtime-control-profile-v1.md)、[Frame / Call v1](../15-contracts/frame-call-protocol-v1.md)、[Shared State v1](../15-contracts/shared-state-v1.md)、[Hostra Game Launcher / Node Runner Profile v1](../15-contracts/nodejs-launcher-profile-v1.md)
 > 最近复核：2026-10-05
 
 本文只定义 **LoomRealm Runtime physical hosting boundary**。External Desktop shell/window ownership不属于 RuntimeHosting。Canonical M15 outer topology由 ADR0034 + `M15_HOSTRA_DESKTOP_RECOMPOSITION_PLAN.md`拥有。
@@ -96,7 +96,7 @@ Definition Module
     satisfies shared SubsystemDefinitionFactory ABI
 ```
 
-Hostra launch profile：Node child → trusted Node Runner → exact planned `.mjs`。  
+Hostra launch profile：Node child → trusted Node Runner → exact planned `.mjs`。
 PWA：Dedicated Worker → trusted Worker Runner → exact planned module。
 
 Business module不负责 physical hosting/bootstrap，不读取 Game Entry/Platform manifest，不创建第二 Runtime，也不创建/host SharedStateAuthority。
@@ -134,7 +134,7 @@ invoke runSubsystem(...) with current capabilities
 platform-local diagnostics/cleanup
 ```
 
-Runner不拥有 Main Frame/Activation/InputTarget/DataAuthority authority，也不拥有 SharedStateAuthority，不重新解释 manifests/prepared State definition。
+Runner不拥有 Main Frame/Activation/DataAuthority，也不拥有 SharedStateAuthority/SessionEventHub，不重新解释 manifests/prepared State definition。
 
 SharedStateClient physical binding MAY 是 same-process object、MessagePort/IPC-backed client 或其他 platform-private realization；Runner只安装 role-local capability，不重新实现 OCC/lifetime/evidence semantics，也不通过 Frame/Activation gate 为 Shared State mutation授权。
 
@@ -378,11 +378,11 @@ Data carrier loss != Shared State loss
 fresh Activation != reuse old Input State/Event
 ```
 
-Public Stack/Activation/InputTarget authority remains Main-owned。
+Public Stack/Activation/DataAuthority remains Main-owned。
 
 Shared State `commit(transaction)` is Runtime-scoped shared-state coordination。It MUST NOT require `Frame`、`activationId`、ambient Frame context or local Frame mutation permit；Shared State OCC 与 Main/Subsystem control-flow gate正交。
 
-Fresh Data carrier eventually rebuilds Renderer replica through M11 semantics；M9 only manages physical candidate/current carrier replacement。
+Fresh Data carrier eventually rebuilds Renderer replica through current Render baseline semantics；Data Broker only manages physical candidate/current carrier replacement。
 
 ---
 
@@ -550,8 +550,8 @@ Hostra shell RPC、Window lifecycle、loopback trusted-shell bootstrap、OS-sign
 9. Game/manifest cannot override host executable/security/credential/Shared State physical policy；
 10. Runtime has at most one current Control carrier, no same-attempt reconnect；
 11. `stopped` comes only from actual Runtime termination observation；
-12. Frame/Activation/InputTarget/DataAuthority remain Main-owned；SharedStateAuthority remains Session sibling business-state authority；
-13. Shared State operations不需要 Frame/Activation/InputTarget，Frame transitions不构成 State admission condition；
+12. Frame/Activation/DataAuthority remain Main-owned；SharedStateAuthority remains Session sibling business-state authority；
+13. Shared State operations不需要 Frame/Activation/DataAuthority，Frame transitions不构成 State admission condition；
 14. Runtime ready does not imply Data current；Shared State client is independent of Data current；
 15. Runtime owner may expose concrete child-scoped Data provisioner handoff, not public registry/Broker policy；
 16. Data provisioning/loss/delivery failure does not equal Runtime failure/Frame unwind/Shared State reset；

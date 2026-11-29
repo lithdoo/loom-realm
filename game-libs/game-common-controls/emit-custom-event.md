@@ -1,14 +1,14 @@
 # emitCustomEvent 调用形状扩展
 
 > 状态：**Historical rollout note（v2，2026-10-21）**
-> 位置：`game-libs/game-common-controls/emit-custom-event.md`  
-> 所属计划：[设备输入迁移落地顺序](./landing.md)  
-> 投递路径仍见：[Web Presentation Custom Event Routing](../../doc/10-architecture/web-presentation-custom-event-routing.md)  
+> 位置：`game-libs/game-common-controls/emit-custom-event.md`
+> 所属计划：[设备输入迁移落地顺序](./landing.md)
+> 投递路径仍见：[Web Presentation Custom Event Routing](../../doc/10-architecture/web-presentation-custom-event-routing.md)
 > 当前契约：[Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md)、[Frame-targeted Presentation Event v1](../../doc/15-contracts/frame-targeted-presentation-event-v1.md)、[Session Events v1](../../doc/15-contracts/session-events-v1.md)
 
 本文记录 v2 阶段 `WebPresentationContext.emitCustomEvent` 的调用形状迁移。设备协议与采样规则见 [设备输入 Web Components](./device-input-components.md)，旧 Framework 输入层的删除顺序见 [从 LoomRealm 框架移除 User Input](./remove-framework-user-input.md)。当前 v3 已在 boolean 路径之外增加 `broadcast: "top-frame"`；其权威语义以上述当前契约为准。
 
-## 1. 现行调用
+## 1. v2 当时的调用基线
 
 ~~~ts
 emitCustomEvent(
@@ -212,7 +212,7 @@ attachment、Control、Data、Store、RenderNode 仍当前
 
 ## 8. 版本边界
 
-现行 `WebPresentationContext` 是冻结的封闭形状。`options`、可选 `channel` 和本文的分流语义必须通过新的契约版本发布，不能静默写进 Web Presentation API v1。
+v2 当时的 `WebPresentationContext` 是冻结的封闭形状。该迁移已经由 Web Presentation API v3 完成；current `options.broadcast` 支持 `false | true | "top-frame"`，精确语义只以上方 current contracts 为准。
 
 尚未决定的事项：
 

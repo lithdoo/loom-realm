@@ -1,12 +1,13 @@
 # Renderer Data Application Profile v2
 
-> 状态：Active / Normative / Frozen
+> 状态：Historical / Superseded / Frozen
 > Identity：`loomrealm.renderer-data/2`
 > 组成：[Render Update v1](./render-update-v1.md) + [Viewport State v1](./viewport-state-v1.md)
 > Authority：[Main ⇄ Renderer Control v2](./main-renderer-control-v2.md)
-> 最近复核：2026-10-21
+> Current profile：[Renderer Data Profile v3](./renderer-data-profile-v3.md)
+> 最近复核：2026-11-29
 
-Profile v2 是移除 Framework User Input 后的 Renderer ⇄ Subsystem Data 应用层配置。它保留 Data Connection v1 的单 reader、单 writer、终止与 fresh-carrier 语义，但不再包含 `input.*` 子协议。
+Profile v2 是移除 Framework User Input 后的历史 Renderer ⇄ Subsystem Data 应用层配置。它保留 Data Connection v1 的单 reader、单 writer、终止与 fresh-carrier 语义，但不包含 `input.*` 子协议。当前仓库只运行 `/3`，本文不再是部署目标。
 
 ## 1. Closed message set
 

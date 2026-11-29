@@ -1,9 +1,9 @@
 # Render Data Runtime correction ledger
 
-> Status: implementation and qualification ledger  
-> Protocol identity: unchanged (`loomrealm.render-update/1`, `loomrealm.renderer-data/1`, `loomrealm.renderer-data/3`, Frame-targeted Presentation Event v1)  
-> Correction date: 2026-10-30  
-> Design SSOT: [Render Data Runtime Refactor Plan](./render-data-runtime-refactor-plan.md)  
+> Status: historical implementation and qualification evidence; not current status SSOT
+> Protocol identity: unchanged (`loomrealm.render-update/1`, `loomrealm.renderer-data/1`, `loomrealm.renderer-data/3`, Frame-targeted Presentation Event v1)
+> Correction date: 2026-10-30
+> Design provenance: [Render Data Runtime Refactor Plan](../30-development/render-data-runtime-refactor-plan.md)
 > Decision: [ADR 0038](../decisions/0038-render-data-runtime-pre-release-correction.md)
 
 This is a first-substantive-public-release correction, not a compatibility migration. Raw command/results and performance artifacts name the executable/qualification-input subject exactly. A later evidence-only commit may advance the PR head without making those executable results stale.

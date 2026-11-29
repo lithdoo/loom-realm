@@ -9,6 +9,12 @@
     "examples/*"
   ],
   "scripts": {
+    "release:set-version": "node scripts/release/set-version.mjs",
+    "release:build": "node scripts/release/clean-build.mjs",
+    "release:build:all": "node scripts/release/clean-build.mjs --all",
+    "release:verify": "node scripts/release/verify-packages.mjs",
+    "release:check": "npm run release:build && npm run release:verify",
+    "release:publish": "node scripts/release/publish-packages.mjs",
     "build:packages": "npm run build --workspaces --if-present",
     "test:packages": "npm test --workspaces --if-present",
     "test:core-packages": "npm test -w @loomrealm/foundation -w @loomrealm/wire",
@@ -20,18 +26,18 @@
     "test:data": "npm test -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/data",
     "build:game-common-controls-input": "npm run build -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm-game/common-controls -w @loomrealm-game/rpg-dialogue -w @loomrealm-game/schema-form -w @loomrealm/desktop -w @loomrealm/game-launcher-pwa -w @loomrealm/pwa",
     "test:game-common-controls-input:qualification:run": "npm test -w @loomrealm-game/common-controls && node --test packages/session-events/test/hub.test.mjs packages/renderer/test/presentation-event.test.mjs packages/renderer/test/presentation-seam.test.mjs apps/desktop/test/presentation-events-websocket.test.mjs apps/pwa/test/provisioning-bridges.test.mjs test/game-common-controls-input-v1/qualification.test.mjs && npm test -w @loomrealm-game/rpg-dialogue -w @loomrealm-game/schema-form",
-    "test:game-common-controls-input:qualification": "npm run build:game-common-controls-input && npm run test:game-common-controls-input:qualification:run && node --test test/game-controls-input-v1/qualification.test.mjs && npm test -w @loomrealm/desktop && npm run test:m17 -w @loomrealm/pwa && npm run test:frame-targeted-presentation:qualification && npm run docs:check-links && npm run docs:build",
+    "test:game-common-controls-input:qualification": "npm run build:game-common-controls-input && npm run test:game-common-controls-input:qualification:run && node --test test/game-controls-input-v1/qualification.test.mjs && npm test -w @loomrealm/desktop && npm run test:m17 -w @loomrealm/pwa && npm run test:frame-targeted-presentation:qualification && npm run docs:check && npm run docs:build",
     "build:frame-targeted-presentation": "npm run build -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm/game-launcher-hostra -w @loomrealm/desktop -w @loomrealm/game-launcher-pwa && npm run build:qualification -w @loomrealm/pwa",
     "test:frame-targeted-presentation:qualification:run": "node --test packages/data/test/presentation.test.mjs packages/subsystem/test/presentation-events.test.mjs packages/subsystem/test/runtime.test.mjs packages/renderer/test/presentation-frame-gate.test.mjs packages/renderer/test/presentation-seam.test.mjs apps/desktop/test/m9-vertical.test.mjs apps/pwa/test/frame-targeted-presentation.test.mjs test/frame-targeted-presentation-v1/qualification.test.mjs && node apps/pwa/scripts/run-e2e.mjs m17 test/frame-targeted-presentation.e2e.test.mjs",
     "test:frame-targeted-presentation:qualification": "npm run build:frame-targeted-presentation && npm run test:frame-targeted-presentation:qualification:run",
-    "test:game-controls-input:qualification": "npm run build:game-common-controls-input && npm test -w @loomrealm-game/common-controls && node --test test/game-controls-input-v1/qualification.test.mjs && npm run test:frame-targeted-presentation:qualification && npm run docs:check-links && npm run docs:build",
+    "test:game-controls-input:qualification": "npm run build:game-common-controls-input && npm test -w @loomrealm-game/common-controls && node --test test/game-controls-input-v1/qualification.test.mjs && npm run test:frame-targeted-presentation:qualification && npm run docs:check && npm run docs:build",
     "build:desktop-stack": "npm run build -w @loomrealm/fsdb -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm/game-launcher-hostra -w @loomrealm/desktop",
     "build:shared-state-stack": "npm run build:desktop-stack && npm run build -w @loomrealm/game-launcher-pwa",
     "build:session-events-stack": "npm run build -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm/game-launcher-hostra -w @loomrealm/desktop -w @loomrealm/game-launcher-pwa && npm run build:qualification -w @loomrealm/pwa",
     "test:session-events:packages": "npm test -w @loomrealm/session-events -w @loomrealm/subsystem -w @loomrealm/main -w @loomrealm/game-launcher-hostra && npm run build:qualification -w @loomrealm/pwa && npm run test:unit -w @loomrealm/pwa",
     "test:session-events:qualification:run": "node --test packages/session-events/test/validation.test.mjs packages/session-events/test/hub.test.mjs packages/session-events/test/carrier.test.mjs packages/subsystem/test/boundary.test.mjs packages/subsystem/test/runtime.test.mjs packages/main/test/runtime.test.mjs packages/game-launcher-hostra/test/boundary.test.mjs packages/game-launcher-hostra/test/runtime-hosting.test.mjs packages/game-launcher-hostra/test/e2e.test.mjs apps/pwa/test/provisioning-bridges.test.mjs test/session-events-v1/qualification.test.mjs && node apps/pwa/scripts/run-e2e.mjs m17",
     "test:session-events:qualification": "npm run build:session-events-stack && npm run test:session-events:qualification:run",
-    "test:session-events:pr": "npm run test:session-events:packages && npm run test:session-events:qualification:run && npm run docs:check-links && npm run docs:build",
+    "test:session-events:pr": "npm run test:session-events:packages && npm run test:session-events:qualification:run && npm run docs:check && npm run docs:build",
     "test:regression": "npm test -w @loomrealm/fsdb -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/game-launcher-pwa -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm/game-launcher-hostra -w @loomrealm/fsdb-http -w @loomrealm/desktop",
     "test:m9": "npm run build:desktop-stack && node --test apps/desktop/test/data-broker.test.mjs apps/desktop/test/m9-vertical.test.mjs",
     "test:viewport:qualification:run": "node --test test/viewport-state-v1/qualification.test.mjs",
@@ -69,7 +75,9 @@
     "docs:dev": "vitepress dev doc",
     "docs:build": "vitepress build doc",
     "docs:preview": "vitepress preview doc",
-    "docs:check-links": "node scripts/run-python.mjs scripts/check-doc-links.py"
+    "docs:check-links": "node scripts/run-python.mjs scripts/check-doc-links.py",
+    "docs:check-commands": "node scripts/run-python.mjs scripts/check-doc-commands.py",
+    "docs:check": "npm run docs:check-links && npm run docs:check-commands"
   },
   "packageManager": "npm@10.9.2",
   "engines": {
@@ -78,6 +86,14 @@
   "devDependencies": {
     "playwright": "1.63.0",
     "vitepress": "1.6.4",
-    "yauzl": "3.2.0"
-  }
+    "yauzl": "3.4.0"
+  },
+  "overrides": {
+    "vite": "6.4.6",
+    "vue": "3.5.46",
+    "@vue/server-renderer": "3.5.46",
+    "source-map-js": "1.2.4"
+  },
+  "version": "0.1.0-beta.0",
+  "license": "UNLICENSED"
 }

@@ -82,6 +82,7 @@ export default defineConfig({
         { text: '测试策略', link: '/30-development/testing' },
         { text: '资格与 Subject', link: '/30-development/qualification' },
         { text: '性能资格', link: '/30-development/performance' },
+        { text: 'Beta 发布', link: '/30-development/releasing' },
         { text: '仓库布局', link: '/30-development/repository-layout' },
         { text: 'Package 边界', link: '/30-development/package-boundaries' },
       ] },

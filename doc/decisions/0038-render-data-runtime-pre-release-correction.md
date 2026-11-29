@@ -1,8 +1,8 @@
 # ADR 0038: Render Data Runtime pre-release same-identity correction
 
-> Status: Accepted  
-> Date: 2026-10-30  
-> Scope: Wire JSON, Renderer Data profiles `/1` and `/3`, Render Update v1, Frame-targeted Presentation Event v1  
+> Status: Accepted
+> Date: 2026-10-30
+> Scope: Wire JSON, Renderer Data profiles `/1` and `/3`, Render Update v1, Frame-targeted Presentation Event v1
 > Plan SSOT: [Render Data Runtime Refactor Plan](../30-development/render-data-runtime-refactor-plan.md)
 
 ## Context
@@ -41,7 +41,7 @@ Peer Wire/schema/authority/revision violations are protocol-fatal. Unexpected lo
 
 ## Consequences and qualification
 
-All observable accept/reject/drop corrections are catalogued in the [Render Data Runtime correction ledger](../30-development/render-data-runtime-refactor-ledger.md). Conformance revisions add historical-threshold, generation, local-failure, deep-stack and backlog fixtures. Current native performance qualification and the Issue #133 diagnostic route are release gates; deleting code alone is not performance evidence.
+All observable accept/reject/drop corrections are catalogued in the historical [Render Data Runtime correction ledger](../30-implementation/render-data-runtime-refactor-ledger.md). Conformance revisions add historical-threshold, generation, local-failure, deep-stack and backlog fixtures. Current qualification must be established from the current executable subject; deleting code alone is not performance evidence.
 
 The correction supersedes capacity-specific wording in ADR 0022, ADR 0025, ADR 0035 and ADR 0037 while preserving their authority/lifecycle and product-boundary decisions.
 

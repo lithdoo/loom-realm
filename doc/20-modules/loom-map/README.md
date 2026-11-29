@@ -6,7 +6,7 @@ qualification are owned by the
 
 LoomRealm no longer ships or maintains those game packages. It provides only
 the framework APIs consumed by PokeMan: Subsystem Runtime, Frame, State,
-Rendering, Input, Resource/Content, Desktop hosting, and PWA hosting.
+Rendering, Presentation Events, Resource/Content, Desktop hosting, and PWA hosting.
 
 The former LoomRealm Map module documents and performance evidence were copied
 to `doc/map-framework-boundary` and `doc/map-performance` in PokeMan during the

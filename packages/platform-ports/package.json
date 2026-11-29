@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/platform-ports",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "Platform-neutral LoomRealm role-facing capability port contracts.",
   "main": "./dist/index.js",
@@ -14,14 +14,15 @@
   },
   "files": [
     "dist",
-    "DESIGN.md"
+    "DESIGN.md",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-alpha.0"
+    "@loomrealm/foundation": "0.1.0-beta.0"
   },
   "devDependencies": {
     "typescript": "^5.5.0"
@@ -40,5 +41,6 @@
   "bugs": {
     "url": "https://github.com/lithdoo/loom-realm/issues"
   },
-  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/platform-ports#readme"
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/platform-ports#readme",
+  "license": "UNLICENSED"
 }

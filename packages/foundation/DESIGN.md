@@ -2,11 +2,11 @@
 
 > 状态：Implemented Baseline / Core Contract Frozen<br>
 > 阶段：M1 Stage A/B code-complete；cross-package qualification follows M3/M6/M8/M15<br>
-> 最近复核：2026-08-20  
-> 目标：为多个独立 capability 提供少量、无 LoomRealm authority、无平台绑定的运行 primitive，并把首批 `MessageCarrier` / terminal / deterministic memory testing contract 收口到可以直接实现、直接测试、直接被 Runtime Control 消费的程度。  
-> 冻结范围：本文 §§4–18 的首批 public/testing contract、§§22–27 的第一实现基线与关闭条件。  
-> 非冻结范围：未来 `Clock`、`Deferred`、`AsyncQueue`、cleanup aggregation、timeout helpers 等候选 primitive；只有出现真实跨 package 重复需求后才进入新的 closure review。  
-> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)  
+> 最近复核：2026-08-20
+> 目标：为多个独立 capability 提供少量、无 LoomRealm authority、无平台绑定的运行 primitive，并把首批 `MessageCarrier` / terminal / deterministic memory testing contract 收口到可以直接实现、直接测试、直接被 Runtime Control 消费的程度。
+> 冻结范围：本文 §§4–18 的首批 public/testing contract、§§22–27 的第一实现基线与关闭条件。
+> 非冻结范围：未来 `Clock`、`Deferred`、`AsyncQueue`、cleanup aggregation、timeout helpers 等候选 primitive；只有出现真实跨 package 重复需求后才进入新的 closure review。
+> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)
 > 分包规则：[独立分包与发布架构](../../doc/30-implementation/package-architecture.md)
 
 核心原则：
@@ -1064,7 +1064,7 @@ src/testing/index.ts
 ```json
 {
   "name": "@loomrealm/foundation",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "Platform-neutral runtime primitives for LoomRealm capability packages.",
   "main": "./dist/index.js",
@@ -1509,20 +1509,20 @@ retry/reconnect policy
 
 ## 34. Final Invariants
 
-1. **Foundation is small runtime mechanism, never `common/utils`.**  
-2. **`MessageCarrier` carries opaque JavaScript strings only.**  
-3. **`send()` and `close()` always use `Promise<void>`.**  
-4. **Send resolution is local acceptance, never peer/application ACK.**  
-5. **Message boundaries and per-direction order are preserved.**  
-6. **Each carrier has one logical inbound reader owner.**  
-7. **Carrier terminal fact is exactly `closed` or `lost`.**  
-8. **First terminal fact wins and is immutable.**  
-9. **Queued-before-terminal messages drain before iterator completion.**  
-10. **No half-close is exposed.**  
-11. **Foundation never establishes/reconnects a connection.**  
-12. **Foundation/adapter never retries/replays/duplicates application messages.**  
-13. **Carrier terminal fact has no built-in Runtime/Data business meaning.**  
-14. **MemoryCarrierPair is deterministic and test-only.**  
-15. **Production backpressure policy stays adapter-local until real common demand appears.**  
-16. **Future primitives enter only through proven multi-consumer demand.**  
+1. **Foundation is small runtime mechanism, never `common/utils`.**
+2. **`MessageCarrier` carries opaque JavaScript strings only.**
+3. **`send()` and `close()` always use `Promise<void>`.**
+4. **Send resolution is local acceptance, never peer/application ACK.**
+5. **Message boundaries and per-direction order are preserved.**
+6. **Each carrier has one logical inbound reader owner.**
+7. **Carrier terminal fact is exactly `closed` or `lost`.**
+8. **First terminal fact wins and is immutable.**
+9. **Queued-before-terminal messages drain before iterator completion.**
+10. **No half-close is exposed.**
+11. **Foundation never establishes/reconnects a connection.**
+12. **Foundation/adapter never retries/replays/duplicates application messages.**
+13. **Carrier terminal fact has no built-in Runtime/Data business meaning.**
+14. **MemoryCarrierPair is deterministic and test-only.**
+15. **Production backpressure policy stays adapter-local until real common demand appears.**
+16. **Future primitives enter only through proven multi-consumer demand.**
 17. **Zero runtime dependencies and no Platform API remain first-class constraints.**

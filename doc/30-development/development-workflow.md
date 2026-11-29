@@ -34,7 +34,7 @@ Implementation only → Module/package docs when public realization changed
 ## 5. 文档 gate
 
 ```bash
-npm run docs:check-links
+npm run docs:check
 npm run docs:build
 ```
 

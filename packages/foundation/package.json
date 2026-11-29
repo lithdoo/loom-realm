@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/foundation",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-beta.0",
   "type": "module",
   "description": "Platform-neutral runtime primitives for LoomRealm capability packages.",
   "main": "./dist/index.js",
@@ -18,7 +18,8 @@
   },
   "files": [
     "dist",
-    "DESIGN.md"
+    "DESIGN.md",
+    "README.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -41,5 +42,6 @@
   "bugs": {
     "url": "https://github.com/lithdoo/loom-realm/issues"
   },
-  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/foundation#readme"
+  "homepage": "https://github.com/lithdoo/loom-realm/tree/main/packages/foundation#readme",
+  "license": "UNLICENSED"
 }

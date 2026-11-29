@@ -20,7 +20,7 @@ Business Definition code imports the author-facing `@loomrealm/subsystem` surfac
 The package projects frozen/shared runtime semantics into narrow business capabilities including:
 
 - definition lifecycle / `Frame` / `FrameOutcome`;
-- input listeners and input mutation gating;
+- Frame-scoped Presentation Event listeners and currentness gating;
 - authoritative `RenderDomain` authoring, including complete replacement and existing-node update;
 - readonly `ContentClient` access;
 - session-scoped Shared State client access where composed by the host;
@@ -35,7 +35,7 @@ The host builds one coherent author scope around the current Runtime identity. T
 ```text
 validate Definition Module ABI
 → construct role-local managers/adapters
-   - Input manager
+   - Presentation Event manager
    - Render manager
    - Content client binding
    - Shared State client binding when available
@@ -63,22 +63,22 @@ signal
 call(...)
 ```
 
-Main owns public Frame/Activation authority. Inside the Subsystem process, the package's Frame runtime is the local projection used to decide whether a business mutation/input callback still belongs to the current Frame/Activation.
+Main owns public Frame/Activation authority. Inside the Subsystem process, the package's Frame runtime is the local projection used to decide whether a business mutation or Presentation Event callback still belongs to the current Frame/Activation.
 
 Input gating consults those current local facts rather than copying the Main Frame state machine. Frame close/cancellation invalidates late callbacks and ensures listener cleanup before retired work can mutate newer state.
 
 RenderDomain lifetime is not redefined as “one Domain per Frame”. A Domain is an author capability created by the Subsystem and explicitly closed by its owner; package cleanup still guarantees that terminal Runtime shutdown cannot leave active author mutation paths behind.
 
-## Input realization
+## Presentation Event realization
 
-Input arrives only through the current Renderer/Data/InputTarget/Activation/Interest chain. Author handlers see channel payloads, not protocol envelopes, frame/activation wire IDs or physical carrier identity.
+Top-frame Presentation Event arrives only through the current Renderer Control v2 Top Frame lease, Data `/3` binding, Frame/Activation and Presentation Interest chain. Author handlers see channel/name/data payloads, not protocol envelopes or physical carrier identity. Physical Keyboard/Pointer/Gamepad acquisition and mapping are game-library concerns outside this package.
 
 Key invariants:
 
 - a frozen production seam is not bypassed by a test-only direct callback path;
 - stale Data/currentness callbacks cannot deliver mutations to a newer Runtime/Frame identity;
-- state/event ordering and mutation-gate rules stay owned by the formal User Input contract;
-- platform-specific input acquisition stays outside this package.
+- Interest/Event FIFO, currentness and no-replay rules stay owned by the formal Frame-targeted Presentation Event contract;
+- platform-specific device acquisition stays outside this package.
 
 ## RenderDomain realization
 
@@ -128,13 +128,13 @@ The package must not depend on concrete game examples, `apps/*`, Hostra/PWA phys
 ## Package invariants
 
 - Subsystem owns domain execution, local business state and authoritative Render Domains;
-- Main Session/Frame/InputTarget/DataAuthority are not duplicated here;
+- Main Session/Frame/Activation/DataAuthority are not duplicated here;
 - Shared State shared records remain a sibling authority;
 - protocol envelopes/carriers stay host/internal and do not leak into the author root;
 - public author APIs express business intent, not physical transport mechanics;
 - stale callbacks/completions cannot mutate a newer Runtime/Data/render identity;
 - platform-specific composition remains outside this package.
 
-Normative references: [Runtime Control](../../doc/15-contracts/runtime-control-profile-v1.md), [Frame / Call](../../doc/15-contracts/frame-call-protocol-v1.md), [Renderer Data Profile](../../doc/15-contracts/renderer-data-profile-v1.md), [User Input](../../doc/15-contracts/user-input-v1.md), [Render Update](../../doc/15-contracts/render-update-v1.md), [Content API](../../doc/15-contracts/content-api-v1.md), and [Shared State v1](../../doc/15-contracts/shared-state-v1.md).
+Normative references: [Runtime Control](../../doc/15-contracts/runtime-control-profile-v1.md), [Frame / Call](../../doc/15-contracts/frame-call-protocol-v1.md), [Renderer Data Profile v3](../../doc/15-contracts/renderer-data-profile-v3.md), [Frame-targeted Presentation Event](../../doc/15-contracts/frame-targeted-presentation-event-v1.md), [Render Update](../../doc/15-contracts/render-update-v1.md), [Content API](../../doc/15-contracts/content-api-v1.md), and [Shared State v1](../../doc/15-contracts/shared-state-v1.md).
 
 Implementation/qualification history is recoverable from Git and legacy ledgers; this package document does not maintain milestone status.

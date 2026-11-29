@@ -1,23 +1,23 @@
 # LoomRealm Game Package v1 Logical Topology Contract
 
-> 层级：正式契约  
-> 状态：Active / Normative **(Pre-release)**  
-> 契约版本：1  
-> 稳定程度：**Stabilizing / Not Formally Released / Breaking Schema Changes Allowed Until v1 Freeze**；Shared State slice pre-implementation / not qualified  
-> 主要定义：Game Entry platform-neutral document shape、Subsystem logical topology、Shared State initial document definition、初始 Frame target、集合级校验、validated snapshot 与 Platform Launcher consumption boundary  
-> 依赖：[系统架构总览](../10-architecture/system-overview.md)、[平台组合系统](../10-architecture/platform-composition-system.md)、[Shared State v1](./shared-state-v1.md)、[ADR 0019](../decisions/0019-platform-launch-manifest-boundary.md)、[ADR 0020](../decisions/0020-game-entry-consumer-boundary.md)  
-> Hostra realization：[Hostra Game Launcher / Node Subsystem Runner Profile v1](./nodejs-launcher-profile-v1.md)  
-> PWA realization：[PWA Game Launcher / Worker Subsystem Runner Profile v1](./pwa-launcher-profile-v1.md)  
-> 最近复核：2026-10-05
+> 层级：正式契约
+> 状态：Active / Normative / Implemented **(Pre-release Beta)**
+> 契约版本：1
+> 稳定程度：**Stabilizing / Implemented / Qualified for current Beta subject**；breaking schema changes require an explicit contract/version decision
+> 主要定义：Game Entry platform-neutral document shape、Subsystem logical topology、Shared State initial document definition、初始 Frame target、集合级校验、validated snapshot 与 Platform Launcher consumption boundary
+> 依赖：[系统架构总览](../10-architecture/system-overview.md)、[平台组合系统](../10-architecture/platform-composition-system.md)、[Shared State v1](./shared-state-v1.md)、[ADR 0019](../decisions/0019-platform-launch-manifest-boundary.md)、[ADR 0020](../decisions/0020-game-entry-consumer-boundary.md)
+> Hostra realization：[Hostra Game Launcher / Node Subsystem Runner Profile v1](./nodejs-launcher-profile-v1.md)
+> PWA realization：[PWA Game Launcher / Worker Subsystem Runner Profile v1](./pwa-launcher-profile-v1.md)
+> 最近复核：2026-11-29
 
 本文使用 `MUST`、`MUST NOT`、`SHOULD`、`MAY` 表达规范强度。
 
 > [!IMPORTANT]
-> Game Package v1 **尚未正式发布/freeze**。当前 contract 对当前实现是 normative，但历史 draft v1 shape 不形成向后/向前兼容承诺；在显式 v1 release/freeze 之前允许 breaking schema evolution。
+> Game Package v1 是当前 Beta cohort 的 normative/implemented contract。历史 draft shape 不形成兼容承诺；任何新的 breaking schema change 必须显式更新 format version 或在发布决策中记录，不能静默修改 current Beta contract。
 >
 > 因此 current v1 直接使用 `{key}` Descriptor，并加入 optional `state`，继续使用 `formatVersion: 1`；不存在为了兼容历史未发布 draft 而引入的 Game Entry v2、旧 `{key,module}` parser、deprecated alias 或 dual model。
 >
-> 一旦 Game Package v1 正式发布/freeze，closed schema 的结构性新增/变更原则上 MUST 使用新的 `formatVersion`，除非已发布 contract 事先冻结明确 extension mechanism。
+> Closed schema 的结构性新增/变更原则上 MUST 使用新的 `formatVersion`，除非 contract 事先冻结明确 extension mechanism。
 
 核心原则：
 

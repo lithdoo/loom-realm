@@ -1,9 +1,9 @@
 # ADR 0030：冻结 M12 Content 预实施闭环
 
-> 状态：Accepted  
-> 日期：2026-09-08  
-> 影响范围：Readonly Content API、Desktop Content composition、FSDB core ownership、Subsystem/Renderer Content projection、M13/M14/M16 交付边界  
-> 更新：[ADR 0003](./0003-readonly-content-api.md) 的首次实现 realization 细节；2026-10 增补 `ContentClient.group()`（见文末更新记录）  
+> 状态：Accepted
+> 日期：2026-09-08
+> 影响范围：Readonly Content API、Desktop Content composition、FSDB core ownership、Subsystem/Renderer Content projection、M13/M14/M16 交付边界
+> 更新：[ADR 0003](./0003-readonly-content-api.md) 的首次实现 realization 细节；2026-10 增补 `ContentClient.group()`（见文末更新记录）
 > 实施基线：[M12 / 01](https://github.com/lithdoo/loom-realm/blob/2d465b8c8501566b26375dae55e1a78007606c40/M12_01_CONTENT_SERVICE.md) → [M12 / 05](https://github.com/lithdoo/loom-realm/blob/2d465b8c8501566b26375dae55e1a78007606c40/M12_05_QUALIFICATION_CLOSURE.md)
 
 ## 背景
@@ -43,7 +43,7 @@ Hostra PREPARE
 
 它机械承接现有 `@loomrealm/fsdb-http` 的 readonly FSDB domain mechanics：validation、snapshot/index、database descriptor、ordinary/metadata logical lookup、safe-open、source-currentness、read lease/close-drain。
 
-`@loomrealm/fsdb-http` 变成该 core 的 HTTP projection；existing root public API 与 HTTP observable contract保持兼容。具体 dependency/ownership 修订见 `packages/fsdb-http/M12_CORE_EXTRACTION.md`。
+`@loomrealm/fsdb-http` 变成该 core 的 HTTP projection；existing root public API 与 HTTP observable contract保持兼容。具体 dependency/ownership 修订见 [M12 core extraction 历史记录](../history/m12-core-extraction.md)。
 
 `@loomrealm/fsdb` 是正常可发布 workspace dependency，不是 hidden cross-workspace private source，也不是 universal storage framework。
 

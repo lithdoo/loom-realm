@@ -9,7 +9,7 @@ Foundation / Wire          carrier + bounded encoding mechanics
 Protocol packages          schema/profile validation + conformance
 Main / Shared State         session authority + shared state lifecycle
 Subsystem                  domain execution + RenderDomain authority
-Renderer                    readonly replica + input producer gate
+Renderer                    readonly replica + Viewport/Presentation gate
 Platform / Launchers       physical hosting/provisioning/currentness
 Game libraries             business semantics and consumer behavior
 Apps                        product-level physical/security/lifecycle E2E
@@ -19,21 +19,22 @@ Nearest owner owns nearest evidence；大 E2E 不替代 package/contract tests�
 
 ## Current root gates
 
-历史脚本名仍保留以避免一次文档重构同时改变 CI interface：
+当前维护的根级入口如下；已经退役的 Map/M14 与旧 Desktop/M15 命令只保留在历史 qualification ledger 中，不再是可执行接口：
 
 ```text
 npm run test:m11           render replication/current render path
 npm run test:m12           content/storage integration
 npm run test:m13           web presentation
-npm run test:m14           real Map game consumer
-npm run test:m15           Hostra Desktop product aggregate
 npm run test:m16           PWA runtime
 npm run test:m17           PWA product/equivalence
 npm run test:pwa           PWA aggregate
 npm run test:regression    repository regression
+node scripts/ci/run-capability.mjs desktop       current Desktop product delta
+node scripts/ci/run-capability.mjs desktop-full current Desktop full qualification
+npm run release:check      clean build + packed-package isolation check
 ```
 
-这些 `mXX` 是现有 command aliases，不再定义 Current 文档信息架构。未来可以在独立工程 PR 中重命名 workflow/script；不得只改名字而降低 coverage 或 required-check fail-closed 语义。
+这些 `mXX` 是仍在使用的兼容 command aliases，不定义 Current 文档信息架构。完整发布证据由 GitHub Actions 的 `Full Qualification` workflow 提供；不得只改名字而降低 coverage 或 required-check fail-closed 语义。
 
 ## Test rules
 

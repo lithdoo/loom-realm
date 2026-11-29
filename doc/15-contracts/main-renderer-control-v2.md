@@ -2,8 +2,8 @@
 
 > 状态：Active / Normative / Frozen
 > Protocol version：`2`
-> Data authority：[Renderer Data Profile v2](./renderer-data-profile-v2.md)
-> 最近复核：2026-10-21
+> Current Data authority：[Renderer Data Profile v3](./renderer-data-profile-v3.md)
+> 最近复核：2026-11-29
 
 Renderer Control v2 发布 Main 拥有的 Session、Runtime、Frame stack 与 Data authority 快照。相对于冻结的 v1，唯一领域删除是 `snapshot.inputTarget`；Framework 不再拥有设备输入 target。
 
@@ -40,4 +40,4 @@ Main 仍必须验证 Frame ownership、栈顶、`active` lifecycle 与调用方 
 
 `renderer.state` 只发布 revision 严格递增的完整快照。Main 保持最多一个在途 publication，并只保留最新 pending snapshot；participant replacement、retire 与 stale terminal 继续 fail closed。
 
-Data authority 的 current production profile 是 `loomrealm.renderer-data/2`。
+Data authority 的 current production profile 是 `loomrealm.renderer-data/3`。Control v2 的 `dataProfile: string` 可发布该 identity，无需修改 Control wire schema。
