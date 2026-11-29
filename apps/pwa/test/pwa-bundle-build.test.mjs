@@ -99,8 +99,12 @@ test("generic PWA builder emits an app-scoped installation bundle without produc
       const content = await readFile(join(outputDir, file), "utf8");
       assert.ok(content.length > 0, "missing " + file);
     }
+    const launch = JSON.parse(await readFile(join(outputDir, "installation-launch.json"), "utf8"));
+    assert.equal(launch.bundleId, result.bundleId);
+    assert.deepEqual(launch.presentation, fixture().presentation);
     const windowSource = await readFile(join(outputDir, "window.js"), "utf8");
     assert.match(windowSource, /installation-bundle\.json/);
+    assert.match(windowSource, /installation-launch\.json/);
     assert.doesNotMatch(windowSource, /PokeMan|pokeman/);
   } finally {
     await rm(temp, { recursive: true, force: true });

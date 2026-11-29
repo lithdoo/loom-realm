@@ -1,6 +1,6 @@
 import { moduleDirectoryPath } from "./base-path.js";
 import type { PwaInstallationBundleV1 } from "./installation-bundle.js";
-import { ensurePwaBundle } from "./installer.js";
+import { ensurePwaBundle, reusablePwaInstallation } from "./installer.js";
 import { startPwaProduct } from "./window-product.js";
 
 interface PwaInstallationBundleFileV1 {
@@ -81,7 +81,27 @@ async function loadBundle(): Promise<{
   });
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+async function readLaunchIdentity(): Promise<{ readonly bundleId: string; readonly presentation: unknown } | null> {
+  const response = await fetch(new URL("installation-launch.json", import.meta.url), { cache: "no-store" });
+  if (!response.ok) return null;
+  const value = await response.json() as unknown;
+  if (!isRecord(value) || typeof value.bundleId !== "string" || !/^loomrealm-pwa-sha256-[0-9a-f]{64}$/.test(value.bundleId)) return null;
+  if (!isRecord(value.presentation)) return null;
+  return { bundleId: value.bundleId, presentation: value.presentation };
+}
+
 startPwaProduct(async () => {
+  const identity = await readLaunchIdentity();
+  if (identity !== null) {
+    const installed = await reusablePwaInstallation(localStorage.getItem(storageKey(identity.bundleId)));
+    if (installed !== null) {
+      return Object.freeze({ installationId: installed.installationId, presentation: identity.presentation });
+    }
+  }
   const loaded = await loadBundle();
   const key = storageKey(loaded.bundleId);
   const installation = await ensurePwaBundle(loaded.bundle, localStorage.getItem(key));

@@ -144,6 +144,11 @@ export async function buildPwaBundle(options) {
     JSON.stringify({ bundleId, ...payload }) + "\n",
     "utf8",
   );
+  await writeFile(
+    join(options.outputDir, "installation-launch.json"),
+    JSON.stringify({ bundleId, presentation: payload.presentation }) + "\n",
+    "utf8",
+  );
   await writeFile(join(options.outputDir, "index.html"), indexHtml(), "utf8");
   await writeFile(join(options.outputDir, "generation.json"), JSON.stringify({
     version: 1,

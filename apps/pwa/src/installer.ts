@@ -276,11 +276,19 @@ function contentIndexKeepsDatabaseIdentity(record: PwaInstallationRecord): boole
   return record.contentIndex.every((entry) => entry.kind === "manifest" || typeof entry.databasePath === "string");
 }
 
+export async function reusablePwaInstallation(installationId: string | null | undefined): Promise<PwaInstallationRecord | null> {
+  if (typeof installationId !== "string" || installationId.length === 0) return null;
+  const existing = await getInstallation(installationId);
+  if (existing?.state === "complete" && contentIndexKeepsDatabaseIdentity(existing)) return existing;
+  return null;
+}
+
 export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInstallationId?: string | null): Promise<PwaInstallationRecord> {
+  const existing = await reusablePwaInstallation(knownInstallationId);
+  if (existing) return existing;
   if (knownInstallationId) {
-    const existing = await getInstallation(knownInstallationId);
-    if (existing?.state === "complete" && contentIndexKeepsDatabaseIdentity(existing)) return existing;
-    if (existing?.state === "complete") await markInstallationInvalid(existing.installationId, existing.generation, existing.rootId);
+    const stale = await getInstallation(knownInstallationId);
+    if (stale?.state === "complete") await markInstallationInvalid(stale.installationId, stale.generation, stale.rootId);
   }
   return installPwaBundleRecord(bundle);
 }
