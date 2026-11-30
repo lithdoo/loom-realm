@@ -74,6 +74,11 @@ test("daily CI has one fail-closed summary and no Map or Battle product lane", a
     assert.doesNotMatch(source, /run-capability\.mjs (?:map|battle)/);
   }
   assert.match(runner, /await runTestTrees\(\.\.\.REGRESSION_TEST_DIRS\)/);
+  assert.match(runner, /npm\("test", "-w", "@loomrealm-example\/minimal-consumer"\)/);
+  assert.match(runner, /test\/repository-governance\.test\.mjs/);
+  assert.match(runner, /shell: false/);
+  assert.match(runner, /bundledCorepackCli/);
+  assert.match(runner, /\[bundledCorepackCli, "npm", \.\.\.args\]/);
   assert.doesNotMatch(ci, /--no-sandbox|ELECTRON_DISABLE_SANDBOX/);
 });
 

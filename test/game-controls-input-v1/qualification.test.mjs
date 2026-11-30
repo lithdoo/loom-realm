@@ -253,7 +253,7 @@ test("precise and product qualification gates stay separate and complete", async
     "npm test -w @loomrealm-game/common-controls",
     "test/game-controls-input-v1/qualification.test.mjs",
     "test:frame-targeted-presentation:qualification",
-    "docs:check-links",
+    "docs:check",
     "docs:build",
   ]) assert.equal(precise.includes(part), true, part);
   for (const part of [
@@ -263,7 +263,7 @@ test("precise and product qualification gates stay separate and complete", async
     "npm test -w @loomrealm/desktop",
     "test:m17",
     "test:frame-targeted-presentation:qualification",
-    "docs:check-links",
+    "docs:check",
     "docs:build",
   ]) assert.equal(product.includes(part), true, part);
   assert.equal(precise.includes("test:m17"), false);

@@ -17,8 +17,9 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-NPM_RUN = re.compile(r"\bnpm(?:\.cmd)?\s+run\s+([A-Za-z0-9:_-]+)(.*)$")
+NPM_RUN = re.compile(r"\bnpm(?:\.cmd)?\s+run\s+([A-Za-z0-9:_-]+)([^;&|]*)")
 WORKSPACE = re.compile(r"(?:^|\s)(?:-w|--workspace)(?:=|\s+)([^\s]+)")
+INTERNAL_DOC_COMMANDS = {"docs:check-links", "docs:check-commands"}
 HISTORICAL_PREFIXES = (
     "doc/30-implementation/",
     "doc/history/",
@@ -105,8 +106,7 @@ def fenced_commands(path: Path, text: str):
             continue
         if not in_fence or not executable:
             continue
-        match = NPM_RUN.search(line)
-        if match is not None:
+        for match in NPM_RUN.finditer(line):
             yield line_number, match.group(1), match.group(2)
 
 
@@ -121,6 +121,9 @@ def main() -> int:
             continue
         for line_number, command, arguments in fenced_commands(source, text):
             checked += 1
+            if command in INTERNAL_DOC_COMMANDS:
+                missing.append(MissingCommand(source, line_number, command, "<use docs:check>"))
+                continue
             selected = [value.strip("'\"") for value in WORKSPACE.findall(arguments)]
             if not selected:
                 if command not in root_scripts:
@@ -132,7 +135,7 @@ def main() -> int:
                     missing.append(MissingCommand(source, line_number, command, workspace))
 
     if missing:
-        print("Missing documented npm scripts:", file=sys.stderr)
+        print("Invalid documented npm commands:", file=sys.stderr)
         for item in missing:
             relative = item.source.relative_to(REPOSITORY_ROOT)
             print(

@@ -70,7 +70,7 @@ jobs:
       - name: Clean-build all products and verify packed packages
         run: |
           npm run release:build:all
-          node scripts/release/verify-packages.mjs --output artifacts/release/npm
+          npm run release:verify -- --output artifacts/release/npm
       - name: Verify documentation and production dependencies
         run: |
           npm audit
@@ -110,6 +110,13 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      - name: Enable repository-pinned npm
+        shell: bash
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          corepack enable npm
+          test "$(npm --version)" = "10.9.2"
       - uses: actions/download-artifact@v4
         with:
           name: loomrealm-${{ needs.build.outputs.version }}
@@ -118,7 +125,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           LOOMREALM_ALLOW_UNLICENSED_PUBLISH: ${{ inputs.allow_unlicensed_publish && '1' || '0' }}
-        run: node scripts/release/publish-packages.mjs
+        run: npm run release:publish
       - name: Create prerelease
         env:
           GH_TOKEN: ${{ github.token }}

@@ -21,14 +21,14 @@ npm run docs:check
 npm run docs:build
 ```
 
-`release:check` 会删除 19 个公开包的 `dist`，按内部依赖拓扑重新构建，创建真实 tarball，检查每个 `exports` 目标、README、JavaScript 与声明文件，然后在临时 consumer 中安装并导入全部 tarball。它不会接受旧构建残留或空包。
+`release:check` 会删除 19 个公开包的 `dist`，按内部依赖拓扑重新构建，创建真实 tarball，检查每个 `exports` 目标、README、JavaScript、声明文件与未声明运行时依赖，然后在临时 consumer 中安装并导入全部 tarball。产物 manifest 同时记录源码 commit；发布脚本只接受与当前 checkout 完全一致的 commit。它不会接受旧构建残留、空包或来源不明的产物。
 
 ## 发布门禁
 
 1. 合并目标提交，并为同一 SHA 手动运行 `Full Qualification`；Linux/Windows 的 Node 20/24 与 frozen-Hostra Desktop summary 必须全部成功。
 2. 手动运行 `Beta Release`，将 `release_ref` 设为该 SHA。先保持 `publish=false` 检查生成的 npm、PWA、Desktop 产物与 SHA-256 清单。
 3. 确认版本、变更日志与许可证决定后，再以 `publish=true` 重跑。若保持 `UNLICENSED`，必须同时明确勾选 `allow_unlicensed_publish`。
-4. 工作流按拓扑顺序发布 npm tarball，创建 prerelease GitHub Release，并附上同一批构建产物。
+4. 工作流先核对完整的 19 包 inventory 并验证全部 tarball 校验和；只有整批预检通过后，才按拓扑顺序发布 npm tarball、创建 prerelease GitHub Release，并附上同一批构建产物。
 
 环境 `beta-release` 应启用人工审批，并配置 npm automation token `NPM_TOKEN`。发布工作流只接受同一 SHA 已成功的 `Full Qualification` 结果。
 

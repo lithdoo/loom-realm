@@ -7,9 +7,9 @@ LoomRealm is currently a Beta-stage, all-rights-reserved project. A pull request
 Use Node.js 20 or 24 and the repository-pinned npm version.
 
 ```sh
-corepack enable
+corepack enable npm
 npm ci
-npm run docs:check-links
+npm run docs:check
 node --test test/ci-architecture.test.mjs
 ```
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   collectExportTargets,
+  collectRuntimeImportPackages,
   discoverWorkspaces,
   repoRoot,
   run,
@@ -55,6 +56,17 @@ try {
     const manifest = workspace.manifest;
     for (const field of ["description", "license", "repository", "bugs", "homepage", "publishConfig"]) {
       if (!manifest[field]) throw new Error(`${workspace.name} is missing package metadata: ${field}`);
+    }
+    const declaredRuntimeDependencies = new Set([
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.optionalDependencies ?? {}),
+      ...Object.keys(manifest.peerDependencies ?? {}),
+    ]);
+    const runtimeImports = await collectRuntimeImportPackages(path.join(workspace.directory, "dist"));
+    for (const dependency of runtimeImports) {
+      if (!declaredRuntimeDependencies.has(dependency)) {
+        throw new Error(`${workspace.name} imports undeclared runtime dependency: ${dependency}`);
+      }
     }
     const pack = runNpm(
       ["pack", "-w", workspace.name, "--json", "--pack-destination", outputDirectory],
@@ -120,6 +132,7 @@ try {
     tag: "beta",
     createdAt: new Date().toISOString(),
     node: process.version,
+    sourceCommit: run("git", ["rev-parse", "HEAD"], { capture: true }).stdout.trim(),
     packages,
   };
   await writeFile(path.join(outputDirectory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);

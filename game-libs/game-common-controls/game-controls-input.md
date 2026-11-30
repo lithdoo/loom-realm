@@ -532,7 +532,7 @@ npm run build:game-common-controls-input
 npm test -w @loomrealm-game/common-controls
 node --test test/game-controls-input-v1/qualification.test.mjs
 npm run test:frame-targeted-presentation:qualification
-npm run docs:check-links
+npm run docs:check
 npm run docs:build
 ~~~
 

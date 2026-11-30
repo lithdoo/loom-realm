@@ -1,6 +1,6 @@
 # @loomrealm/fsdb
 
-Node-only readonly FSDB domain core extracted for M12. It owns validation, immutable logical snapshots, deterministic database descriptors, ordinary and metadata lookup, safe-open/currentness checks, read leases, and close-drain lifecycle.
+Node-only readonly FSDB domain core. It owns validation, immutable logical snapshots, deterministic database descriptors, ordinary and metadata lookup, safe-open/currentness checks, read leases, and close-drain lifecycle.
 
 Public values:
 

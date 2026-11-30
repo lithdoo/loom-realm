@@ -1,12 +1,17 @@
 import { readFile, readdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 export const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-const installedNpmCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-export const npmCli = process.env.npm_execpath || (existsSync(installedNpmCli) ? installedNpmCli : undefined);
+const rootManifest = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+export const expectedNpmVersion = rootManifest.packageManager?.match(/^npm@(.+)$/)?.[1];
+export const corepackCli = [
+  path.join(path.dirname(process.execPath), "node_modules", "corepack", "dist", "corepack.js"),
+  path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules", "corepack", "dist", "corepack.js"),
+].find(existsSync);
+let verifiedNpmVersion;
 
 export async function readJson(filename) {
   return JSON.parse(await readFile(filename, "utf8"));
@@ -100,15 +105,74 @@ export function run(command, args, options = {}) {
 }
 
 export function runNpm(args, options = {}) {
-  if (process.platform === "win32") {
-    if (!npmCli) throw new Error("cannot locate npm-cli.js beside the active Node.js installation");
-    return run(process.execPath, [npmCli, ...args], options);
+  const invoke = (npmArgs, npmOptions = {}) => {
+    if (corepackCli) return run(process.execPath, [corepackCli, "npm", ...npmArgs], npmOptions);
+    if (process.platform === "win32") {
+      throw new Error("cannot locate the Corepack CLI beside the active Node.js installation");
+    }
+    return run("npm", npmArgs, npmOptions);
+  };
+  if (verifiedNpmVersion === undefined) {
+    verifiedNpmVersion = invoke(["--version"], { capture: true }).stdout.trim();
   }
-  return run("npm", args, options);
+  if (!expectedNpmVersion || verifiedNpmVersion !== expectedNpmVersion) {
+    throw new Error(
+      `release operations require npm ${expectedNpmVersion ?? "<missing packageManager>"}; `
+      + `run through the repository-pinned npm (received ${verifiedNpmVersion || "unknown"})`,
+    );
+  }
+  return invoke(args, options);
 }
 
 export function collectExportTargets(exportsValue) {
   if (typeof exportsValue === "string") return [exportsValue];
   if (!exportsValue || typeof exportsValue !== "object") return [];
   return Object.values(exportsValue).flatMap(collectExportTargets);
+}
+
+function packageNameFromSpecifier(specifier) {
+  if (
+    specifier.startsWith(".")
+    || specifier.startsWith("/")
+    || specifier.startsWith("#")
+    || specifier.includes(":")
+  ) return undefined;
+  const segments = specifier.split("/");
+  if (specifier.startsWith("@")) {
+    return segments.length >= 2 ? `${segments[0]}/${segments[1]}` : undefined;
+  }
+  return segments[0] || undefined;
+}
+
+export function collectBareImportPackages(source) {
+  const packages = new Set();
+  const patterns = [
+    /\b(?:import|export)\s+(?:[^"'`;]*?\s+from\s*)?(["'])([^"']+)\1/g,
+    /\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const packageName = packageNameFromSpecifier(match[2]);
+      if (packageName) packages.add(packageName);
+    }
+  }
+  return packages;
+}
+
+export async function collectRuntimeImportPackages(directory) {
+  const packages = new Set();
+  const visit = async (current) => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const filename = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await visit(filename);
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        for (const packageName of collectBareImportPackages(await readFile(filename, "utf8"))) {
+          packages.add(packageName);
+        }
+      }
+    }
+  };
+  await visit(directory);
+  return packages;
 }

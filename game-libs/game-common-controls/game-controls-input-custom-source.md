@@ -95,7 +95,7 @@ npm run build -w @loomrealm-game/common-controls
 npm test -w @loomrealm-game/common-controls
 npm run test:game-controls-input:qualification
 npm run test:game-common-controls-input:qualification
-npm run docs:check-links
+npm run docs:check
 npm run docs:build
 git diff --check
 ```
