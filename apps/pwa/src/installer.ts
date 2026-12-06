@@ -26,10 +26,7 @@ import {
 
 const encoder = new TextEncoder();
 const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
-const MAX_CONTENT_ENTRIES = 4_096;
-const MAX_EXECUTABLE_MODULES = 1_024;
-const MAX_OBJECT_BYTES = 64 * 1024 * 1024;
-const MAX_INSTALLATION_BYTES = 256 * 1024 * 1024;
+import { MAX_CONTENT_ENTRIES, MAX_EXECUTABLE_MODULES, MAX_OBJECT_BYTES, MAX_INSTALLATION_BYTES } from "./installation-limits.mjs";
 
 function mimeTokenCharacter(value: string): boolean {
   return /^[A-Za-z0-9!#$%&'*+.^_`|~-]$/.test(value);

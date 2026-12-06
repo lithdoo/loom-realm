@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { canonicalDatabasePath, contentLogicalSegment } from "@loomrealm/fsdb/names";
 import { deriveProductGeneration, emitProductArtifacts } from "./build-identity.mjs";
 import { pwaBundleId } from "./pwa-bundle-id.mjs";
+import { MAX_CONTENT_ENTRIES, MAX_EXECUTABLE_MODULES, MAX_OBJECT_BYTES, MAX_INSTALLATION_BYTES } from "../src/installation-limits.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const outputRoot = join(root, "dist", "staging", "pwa");
@@ -61,6 +62,17 @@ export function validatePwaBundlePayload(value) {
     requireString(entry.contentVersion, "executables[" + index + "].contentVersion");
   }
   if (!Array.isArray(value.content)) throw new TypeError("content must be an array");
+  if (value.content.length > MAX_CONTENT_ENTRIES) throw new TypeError(`PWA Content entry limit exceeded: ${value.content.length} > ${MAX_CONTENT_ENTRIES}`);
+  if (value.executables.length > MAX_EXECUTABLE_MODULES) throw new TypeError("PWA executable entry limit exceeded");
+  let installationBytes = 0;
+  const account = (size) => {
+    if (size > MAX_OBJECT_BYTES) throw new TypeError("PWA object exceeds deployment limit");
+    installationBytes += size;
+    if (installationBytes > MAX_INSTALLATION_BYTES) throw new TypeError("PWA installation exceeds deployment limit");
+  };
+  // Original Game Entry is a conservative upper bound for the public manifest.
+  account(Buffer.byteLength(value.gameEntryText)); account(Buffer.byteLength(value.launchManifestText));
+  for (const e of value.executables) account(Buffer.byteLength(e.source));
   const identities = new Set();
   for (const [index, entry] of value.content.entries()) {
     if (!isObject(entry)) throw new TypeError("Invalid Content entry at index " + index);
@@ -86,6 +98,7 @@ export function validatePwaBundlePayload(value) {
     if (entry.encoding !== "base64" || typeof entry.body !== "string" || !validBase64(entry.body)) {
       throw new TypeError("Content body must be canonical base64 at index " + index);
     }
+    account(Buffer.byteLength(entry.body, "base64"));
     const identity = [databasePath, entry.kind, namespace, key].join("\0");
     if (identities.has(identity)) throw new TypeError("Duplicate PWA Content identity at index " + index);
     identities.add(identity);
