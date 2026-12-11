@@ -355,6 +355,10 @@ export class WebProjector implements RendererPresentationEffect {
         } catch (cause) {
           this.options.reportFailure?.(cause);
         }
+      } else if (record.deliveredData !== candidate.node.data) {
+        // Converge on the current immutable snapshot so later attrs-only updates
+        // regain the reference fast path without notifying the receiver again.
+        record.deliveredData = candidate.node.data;
       }
     }
   }

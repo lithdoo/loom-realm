@@ -31,7 +31,7 @@ test("@loomrealm/fsdb has the exact frozen public value surface and Node-only de
 
 test("fsdb-http is one HTTP adapter over core with no duplicate scanner/index/safe-open owner", async () => {
   const manifest = await json("packages/fsdb-http/package.json");
-  assert.deepEqual(manifest.dependencies, { "@loomrealm/fsdb": "0.1.0-alpha.0" });
+  assert.deepEqual(manifest.dependencies, { "@loomrealm/fsdb": manifest.version });
   for (const removed of ["database.ts", "scanner.ts", "model.ts", "mime.ts"]) {
     await assert.rejects(readFile(new URL(`packages/fsdb-http/src/${removed}`, root)));
     await assert.rejects(readFile(new URL(`packages/fsdb-http/dist/${removed.replace(".ts", ".js")}`, root)));
@@ -62,7 +62,7 @@ test("Hostra keeps Content grant outside launch context, bootstrap token, and Da
 test("Desktop Content projects the one Hostra-prepared installation truth", async () => {
   const desktop = await json("apps/desktop/package.json");
   assert.equal("@loomrealm/game-package" in desktop.dependencies, false);
-  assert.equal(desktop.dependencies["@loomrealm/game-launcher-hostra"], "0.1.0-alpha.0");
+  assert.equal(desktop.dependencies["@loomrealm/game-launcher-hostra"], desktop.version);
   const source = await text("apps/desktop/src/content-service.ts");
   assert.match(source, /projectHostraPreparedInstallation\(prepared\)/);
   assert.match(source, /@loomrealm\/game-launcher-hostra\/prepared-installation/);

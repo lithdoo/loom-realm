@@ -1,12 +1,12 @@
 # Web Presentation API v1
 
-> 层级：Renderer Window-local business presentation ABI  
-> 状态：Active / Normative / Frozen  
-> 稳定程度：Design Frozen  
-> 依赖：[Render Update v1](./render-update-v1.md)、[Content API v1](./content-api-v1.md)、[渲染系统](../10-architecture/rendering-system.md)  
-> 相关：[Web Presentation Config v1](./web-presentation-config-v1.md)、[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)  
-> Qualification evidence：[M13 Web Presentation Qualification](../30-implementation/m13-qualification.md)  
-> 最近复核：2026-10-12
+> 层级：Renderer Window-local business presentation ABI
+> 状态：Historical / Superseded / Frozen
+> 稳定程度：Frozen historical-v1；current API 为 [v3](./web-presentation-api-v3.md)
+> 依赖：[Render Update v1](./render-update-v1.md)、[Content API v1](./content-api-v1.md)、[渲染系统](../10-architecture/rendering-system.md)
+> 相关：[Web Presentation Config v1](./web-presentation-config-v1.md)、[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)
+> Qualification evidence：[M13 Web Presentation Qualification](../30-implementation/m13-qualification.md)
+> 最近复核：2026-11-29
 
 本文定义 Web Projector 对 business Custom Element 的唯一 v1 ABI。Web Projector 机械投影 current retained Render facts，并将 eligible transient Render Event 精确投递给 current live element；DOM/WC private state 不是 Render/Main authority source。
 

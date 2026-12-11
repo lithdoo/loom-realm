@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Validate relative links in Markdown files under doc/.
+"""Validate relative links in repository Markdown files.
 
 The checker intentionally has no third-party dependencies so it can run in
-local development and GitHub Actions with the system Python interpreter.
+local development and GitHub Actions with the system Python interpreter. In a
+Git checkout it scans tracked plus non-ignored untracked Markdown so package,
+application, game-library and root documentation receive the same coverage as
+the VitePress source under doc/.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +19,6 @@ from urllib.parse import unquote, urlsplit
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-DOC_ROOT = REPOSITORY_ROOT / "doc"
 MARKDOWN_LINK = re.compile(r"!?(?:\[[^\]]*\])\(([^)]+)\)")
 EXTERNAL_SCHEMES = {
     "http",
@@ -24,6 +27,14 @@ EXTERNAL_SCHEMES = {
     "tel",
     "data",
     "javascript",
+}
+FALLBACK_EXCLUDED_DIRECTORIES = {
+    ".git",
+    ".local",
+    ".vitepress",
+    "coverage",
+    "dist",
+    "node_modules",
 }
 
 
@@ -97,14 +108,51 @@ def is_inside_repository(path: Path) -> bool:
     return True
 
 
-def main() -> int:
-    if not DOC_ROOT.is_dir():
-        print(f"documentation directory not found: {DOC_ROOT}", file=sys.stderr)
-        return 2
+def repository_markdown_files() -> list[Path]:
+    """Return tracked and non-ignored untracked Markdown files."""
 
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                "*.md",
+            ],
+            cwd=REPOSITORY_ROOT,
+            check=True,
+            capture_output=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return sorted(
+            path
+            for path in REPOSITORY_ROOT.rglob("*.md")
+            if not any(
+                part in FALLBACK_EXCLUDED_DIRECTORIES
+                for part in path.relative_to(REPOSITORY_ROOT).parts
+            )
+        )
+
+    files = {
+        (REPOSITORY_ROOT / relative.decode("utf-8", errors="surrogateescape")).resolve()
+        for relative in result.stdout.split(b"\0")
+        if relative
+    }
+    return sorted(path for path in files if path.is_file() and is_inside_repository(path))
+
+
+def main() -> int:
     broken: list[BrokenLink] = []
     checked_links = 0
-    markdown_files = sorted(DOC_ROOT.rglob("*.md"))
+    markdown_files = repository_markdown_files()
+
+    if not markdown_files:
+        print("no repository Markdown files found", file=sys.stderr)
+        return 2
 
     for source in markdown_files:
         for line_number, target in iter_markdown_links(source):
@@ -143,7 +191,7 @@ def main() -> int:
         return 1
 
     print(
-        f"Documentation links OK: {checked_links} relative link(s) "
+        f"Repository documentation links OK: {checked_links} relative link(s) "
         f"across {len(markdown_files)} Markdown file(s)."
     )
     return 0

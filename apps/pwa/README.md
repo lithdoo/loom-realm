@@ -53,4 +53,4 @@ npm run build:bundle -w @loomrealm/pwa -- \
 
 The artifact is written to `apps/pwa/dist/staging/pwa/<app-id>/`. The builder validates the manifests, executable module identities, `databasePath`, full Content identities (`databasePath + kind + namespace + key`) and base64 bodies. The same local name in two databases is kept. A repeated full identity is rejected. Its content-addressed bundle ID covers the PWA shell generation and the complete supplied payload, so a content-only game update also creates a new installation identity.
 
-The legacy PokeMan staging path remains temporarily available while the PokeMan repository switches to this generic contract.
+PokeMan is an external consumer of this generic artifact contract. This repository does not ship a PokeMan-specific staging path or product entry.

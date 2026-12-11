@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { WebProjector } from "../dist/internal/web-projector.js";
+import { RendererRenderStore } from "../dist/internal/render-store.js";
 
 class FakeElement {
   constructor() {
@@ -285,4 +286,170 @@ test("WebProjector does not rewrite an attribute whose string is unchanged", () 
   assert.equal(element.getAttribute("stack-rank"), null);
   assert.equal(element.attributeWrites, 0);
   projector.teardown();
+});
+
+class DataElement extends EventElement {
+  receiveRenderData(data) {
+    this.dataCalls = (this.dataCalls ?? 0) + 1;
+    this.data = data;
+    if (data.fail) throw new Error("data receiver failed");
+  }
+}
+
+function storeProjectorHarness(t, data = { nested: { list: [1, { a: 2, b: 3 }] } }) {
+  const document = fakeDocument();
+  document.createElement = () => new DataElement();
+  const failures = [];
+  const projector = new WebProjector({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+    reportFailure: (cause) => failures.push(cause),
+  });
+  const store = new RendererRenderStore(4);
+  store.beginCarrier();
+  assert.equal(store.onDomains({ type: "render.domains", domains: ["domain", "other"] }).kind, "accepted");
+  for (const domainId of ["domain", "other"]) {
+    assert.equal(store.onSnapshot({
+      type: "render.snapshot", domainId, revision: 1, zIndex: 0,
+      roots: [{ ...node("A"), data }, node("B")],
+    }).kind, "accepted");
+  }
+  let generation = 4;
+  const source = { read: () => ({
+    sessionId: "S", subsystems: [{
+      subsystemKey: "owner", generation, eligible: true,
+      domains: store.readPresentationFacts().domains,
+    }],
+  }) };
+  const reevaluate = () => projector.reevaluate(source, () => {});
+  const revisions = { domain: 1, other: 1 };
+  const patch = (ops, domainId = "domain") => {
+    const baseRevision = revisions[domainId]++;
+    assert.equal(store.onPatch({
+      type: "render.patch", domainId, baseRevision, revision: baseRevision + 1, ops,
+    }).kind, "accepted");
+  };
+  const currentData = () => store.readPresentationFacts().domains[0].roots.find(n => n.key === "A").data;
+  // Observe real comparisons only during projection, excluding Store cloning/freezing.
+  // No production instrumentation or public test API is needed.
+  const traversals = () => {
+    const dataObjects = new Set();
+    const visit = n => { dataObjects.add(n.data); n.children.forEach(visit); };
+    store.readPresentationFacts().domains.forEach(d => d.roots.forEach(visit));
+    const keys = Object.keys;
+    let count = 0;
+    const spy = t.mock.method(Object, "keys", value => {
+      if (dataObjects.has(value)) count++;
+      return keys(value);
+    });
+    try { reevaluate(); } finally { spy.mock.restore(); }
+    return count;
+  };
+  const attrsFastPath = () => {
+    const before = currentData();
+    for (let i = 0; i < 4; i++) {
+      patch([{ op: "update", key: "A", attrs: { set: { x: String(i) } } }]);
+      assert.equal(currentData(), before);
+      assert.equal(traversals(), 0, "attrs-only projection must not enumerate unchanged data");
+    }
+  };
+  reevaluate();
+  t.after(() => projector.teardown());
+  return { document, projector, store, failures, patch, reevaluate, currentData, traversals, attrsFastPath,
+    nextGeneration: () => { generation++; reevaluate(); } };
+}
+
+for (const operation of ["insert", "remove", "move"]) {
+  test(`Store + Projector converge unchanged data after ${operation}`, t => {
+    const h = storeProjectorHarness(t);
+    const a = h.document.body.children[0];
+    const context = a.context;
+    const before = h.currentData();
+    h.attrsFastPath();
+    const ops = {
+      insert: { op: "insert", parentKey: null, beforeKey: null, node: node("C") },
+      remove: { op: "remove", key: "B" },
+      move: { op: "move", key: "B", parentKey: "A", beforeKey: null },
+    };
+    h.patch([ops[operation]]);
+    assert.notEqual(h.currentData(), before);
+    assert.deepEqual(h.currentData(), before);
+    assert.ok(h.traversals() > 0, "structural change still incurs its first deep comparison");
+    h.attrsFastPath();
+    assert.equal(h.document.body.children[0], a);
+    assert.equal(a.context, context);
+    assert.equal(a.contextCalls, 1);
+    assert.equal(a.dataCalls, 1);
+    assert.deepEqual(h.failures, []);
+  });
+}
+
+test("equal new data references converge; real nested set/delete deliver once", t => {
+  const h = storeProjectorHarness(t);
+  const a = h.document.body.children[0];
+  const otherDomainA = h.document.body.children[2];
+  h.attrsFastPath();
+  const before = h.currentData();
+  h.patch([{ op: "update", key: "A", data: { set: { nested: { list: [1, { b: 3, a: 2 }] } } } }]);
+  assert.notEqual(h.currentData(), before);
+  assert.ok(h.traversals() > 0);
+  assert.equal(a.dataCalls, 1);
+  h.attrsFastPath();
+  h.patch([{ op: "update", key: "A", data: { set: { nested: { list: [1, { a: 9 }] } } } }]);
+  h.reevaluate();
+  assert.equal(a.dataCalls, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(a.data.nested.list)), [1, { a: 9 }]);
+  h.attrsFastPath();
+  h.patch([{ op: "update", key: "A", data: { remove: ["nested"] } }]);
+  h.reevaluate();
+  assert.equal(a.dataCalls, 3);
+  assert.equal("nested" in a.data, false);
+  h.attrsFastPath();
+  assert.equal(otherDomainA.dataCalls, 1);
+  assert.deepEqual(h.failures, []);
+});
+
+test("data delivery and comparison caches are isolated by node, domain and generation", t => {
+  const h = storeProjectorHarness(t);
+  const old = h.document.body.children[0];
+  h.patch([{ op: "remove", key: "A" }]);
+  h.reevaluate();
+  assert.equal(old.parentNode, null);
+  h.patch([{ op: "insert", parentKey: null, beforeKey: "B", node: { ...node("fresh"), data: old.data } }]);
+  h.reevaluate();
+  const fresh = h.document.body.children[0];
+  assert.notEqual(fresh, old);
+  assert.notEqual(fresh.context, old.context);
+  assert.equal(fresh.dataCalls, 1);
+  const previous = [...h.document.body.children];
+  h.nextGeneration();
+  h.document.body.children.forEach((element, i) => {
+    assert.notEqual(element, previous[i]);
+    assert.notEqual(element.context, previous[i].context);
+    assert.equal(element.dataCalls, 1);
+  });
+  h.projector.teardown();
+  h.reevaluate();
+  assert.equal(h.document.body.children.length, 0);
+  assert.deepEqual(h.failures, []);
+});
+
+test("throwing data receivers retain attempted-once semantics while references converge", t => {
+  const h = storeProjectorHarness(t, { fail: true, nested: { list: [1, 2] } });
+  const a = h.document.body.children[0];
+  assert.equal(h.failures.length, 2);
+  h.attrsFastPath();
+  h.patch([{ op: "insert", parentKey: null, beforeKey: null, node: node("C") }]);
+  h.reevaluate();
+  h.attrsFastPath();
+  assert.equal(a.dataCalls, 1);
+  assert.equal(h.failures.length, 2);
+  h.patch([{ op: "update", key: "A", data: { set: { nested: { list: [3] } } } }]);
+  h.reevaluate();
+  assert.equal(a.dataCalls, 2);
+  assert.equal(h.failures.length, 3);
+  h.attrsFastPath();
+  assert.equal(a.dataCalls, 2);
+  assert.equal(h.projector.structuralFailed(), false);
+  assert.ok(h.failures.every(e => e.message === "data receiver failed"));
 });

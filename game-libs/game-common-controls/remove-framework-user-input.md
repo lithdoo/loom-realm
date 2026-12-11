@@ -1,11 +1,11 @@
 # 从 LoomRealm 框架移除 User Input
 
-> 状态：**Implemented / Qualified（2026-10-21）**
-> 位置：`game-libs/game-common-controls/remove-framework-user-input.md`  
-> 前置：[设备输入 Web Components](./device-input-components.md)、[emitCustomEvent 扩展](./emit-custom-event.md)  
+> 状态：**Historical removal plan / Completed（2026-10-21）**
+> 位置：`game-libs/game-common-controls/remove-framework-user-input.md`
+> 前置：[设备输入 Web Components](./device-input-components.md)、[emitCustomEvent 扩展](./emit-custom-event.md)
 > 现行落点：`packages/renderer`、`packages/data`、`packages/subsystem`、`packages/main`、`packages/renderer-control`、`apps/desktop`、`apps/pwa`
 
-本文只写最后从框架删除原 User Input 实现的顺序。设备组件的采集和发送见同目录的组件文档。本文不修改已冻结契约，也不改同目录既有设计文档。
+本文只保存从框架删除原 User Input 实现的历史顺序，不是 current implementation instruction。当前边界见 [Game Control Ports](../../doc/10-architecture/game-control-ports.md)、[Renderer Data v3](../../doc/15-contracts/renderer-data-profile-v3.md) 与实际 package APIs。
 
 删除的是框架里的用户输入面：浏览器采集、InputGate、Interest、`input.*` 线协议和 InputTarget。Frame、Activation、`frame.params` 留下。
 

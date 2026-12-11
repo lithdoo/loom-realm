@@ -1,16 +1,16 @@
 # 设备输入迁移落地顺序
 
-> 状态：**Implemented / Qualified（2026-10-21）**
-> 位置：`game-libs/game-common-controls/landing.md`  
-> 顺序事实源：本文  
-> 分册：  
-> [emitCustomEvent 扩展](./emit-custom-event.md)  
-> [设备输入 Web Components](./device-input-components.md)  
+> 状态：**Historical migration record / Completed（2026-10-21）**
+> 位置：`game-libs/game-common-controls/landing.md`
+> Current runtime truth：[Game Control Ports](../../doc/10-architecture/game-control-ports.md) 与 [current contracts](../../doc/15-contracts/README.md)
+> 分册：
+> [emitCustomEvent 扩展](./emit-custom-event.md)
+> [设备输入 Web Components](./device-input-components.md)
 > [从 LoomRealm 框架移除 User Input](./remove-framework-user-input.md)
 
-本文只规定这三份文档的落地顺序和各自拥有的事实。调用形状、组件行为和删除清单以对应分册为准，不在这里重写。
+本文只保存已经完成的迁移顺序，不是 current implementation plan。调用形状、组件行为和当前 Framework boundary 以实现、Game Control Ports 与 current contracts 为准。
 
-原先的总体设计草稿已退役；其中「固定通道 `x.loomrealm.web-presentation.event`，设备名放在 `data.channel`」的方案不再作为落地依据。当前以本页和三份分册为实施事实源；设备载荷以 [User Input v1](../../doc/15-contracts/user-input-v1.md) 为基准，采集行为与空 State 规则见 [设备输入 Web Components](./device-input-components.md)。
+原先的总体设计草稿已退役；其中「固定通道 `x.loomrealm.web-presentation.event`，设备名放在 `data.channel`」的方案不再作为落地依据。设备载荷以 [Game Common Controls Input v1](../../doc/15-contracts/game-common-controls-input-v1.md) 为准，采集行为与空 State 规则见 [设备输入 Web Components](./device-input-components.md)。
 
 三份分册已按顺序实现；当前运行时正式化见 [Game Common Controls Input v1](../../doc/15-contracts/game-common-controls-input-v1.md)、[Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md)、[Renderer Data Profile v3](../../doc/15-contracts/renderer-data-profile-v3.md) 与 [Renderer Control v2](../../doc/15-contracts/main-renderer-control-v2.md)。
 

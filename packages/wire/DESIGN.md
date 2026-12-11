@@ -2,12 +2,12 @@
 
 > 状态：Implemented Baseline / Core Contract Frozen<br>
 > 阶段：M1 Wire Stage A–E code-complete；consumer qualification follows M2/M3<br>
-> 最近复核：2026-08-20  
-> 目标：为 LoomRealm 各协议提供最小、统一、无业务 authority 的 JSON / JSON-RPC representation 与 validation primitive，并把首批 public/error/resource/test contract 收口到可以直接实现、直接测试、直接被 Game Package / Runtime Control 消费的程度。  
-> 冻结范围：本文 §§4–18 的首批 public contract、§§20–24 的第一实现基线与关闭条件。  
-> 非冻结范围：generic schema/codec framework、RPC client/server/router、request-id allocator、protocol-specific limits/policy、member-counting 等；只有出现真实跨 package 重复需求后才进入新的 closure review。  
-> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)  
-> 分包规则：[独立分包与发布架构](../../doc/30-implementation/package-architecture.md)  
+> 最近复核：2026-08-20
+> 目标：为 LoomRealm 各协议提供最小、统一、无业务 authority 的 JSON / JSON-RPC representation 与 validation primitive，并把首批 public/error/resource/test contract 收口到可以直接实现、直接测试、直接被 Game Package / Runtime Control 消费的程度。
+> 冻结范围：本文 §§4–18 的首批 public contract、§§20–24 的第一实现基线与关闭条件。
+> 非冻结范围：generic schema/codec framework、RPC client/server/router、request-id allocator、protocol-specific limits/policy、member-counting 等；只有出现真实跨 package 重复需求后才进入新的 closure review。
+> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)
+> 分包规则：[独立分包与发布架构](../../doc/30-implementation/package-architecture.md)
 > Runtime Control Profile：[Main ⇄ Subsystem Runtime Control Application Profile v1](../../doc/15-contracts/runtime-control-profile-v1.md)
 
 核心原则：
@@ -81,7 +81,7 @@ Wire 不得知道：
 
 ```text
 Runtime / Subsystem
-Frame / Activation / InputTarget
+Frame / Activation
 Renderer / DataAuthority
 Render Domain
 Game Entry / subsystemKey semantics
@@ -1263,7 +1263,7 @@ Package metadata baseline与 Foundation 保持同类工程纪律：
 
 ```text
 name = @loomrealm/wire
-version = 0.1.0-alpha.0
+version = 0.1.0-beta.0
 ESM
 Node >= 20
 sideEffects = false

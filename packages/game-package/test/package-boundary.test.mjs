@@ -32,8 +32,8 @@ test("package has exactly the frozen runtime root exports", async () => {
 test("package has only platform-neutral validation dependencies and a root export", async () => {
   const manifest = JSON.parse(await readFile(join(packageDirectory, "package.json"), "utf8"));
   assert.deepEqual(manifest.dependencies, {
-    "@loomrealm/shared-state": "0.1.0-alpha.0",
-    "@loomrealm/wire": "0.1.0-alpha.0",
+    "@loomrealm/shared-state": manifest.version,
+    "@loomrealm/wire": manifest.version,
   });
   assert.deepEqual(Object.keys(manifest.exports), ["."]);
   assert.equal(manifest.sideEffects, false);

@@ -1,12 +1,12 @@
 # `@loomrealm/game-package` 设计
 
 > 状态：Implemented Baseline / Core Contract Frozen
-> 阶段：M2 Game Package first implementation baseline  
-> 最近复核：2026-08-20  
-> 目标：把不可信 Game Entry JSON text/value 收敛成 detached、deeply immutable、platform-neutral `ValidatedGameEntryV1`，供 Platform Launcher / tooling 使用；不建立 Main Runtime authority、不读取 Platform Launch Manifest、不解析 executable binding。  
-> 正式契约：[Game Package v1](../../doc/15-contracts/game-package-v1.md)  
-> 消费边界：[ADR 0020](../../doc/decisions/0020-game-entry-consumer-boundary.md)  
-> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)  
+> 阶段：M2 Game Package first implementation baseline
+> 最近复核：2026-08-20
+> 目标：把不可信 Game Entry JSON text/value 收敛成 detached、deeply immutable、platform-neutral `ValidatedGameEntryV1`，供 Platform Launcher / tooling 使用；不建立 Main Runtime authority、不读取 Platform Launch Manifest、不解析 executable binding。
+> 正式契约：[Game Package v1](../../doc/15-contracts/game-package-v1.md)
+> 消费边界：[ADR 0020](../../doc/decisions/0020-game-entry-consumer-boundary.md)
+> 上层实施：[第一阶段交付计划](../../doc/30-implementation/phase-1-delivery-plan.md)
 > 分包规则：[独立分包与发布架构](../../doc/30-implementation/package-architecture.md)
 
 核心原则：
@@ -689,7 +689,7 @@ Metadata baseline：
 
 ```text
 name = @loomrealm/game-package
-version = 0.1.0-alpha.0
+version = 0.1.0-beta.0
 ESM
 Node >= 20
 browser-compatible source

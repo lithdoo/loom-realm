@@ -18,7 +18,6 @@ One Main Session runtime serializes and commits:
 Session lifecycle / terminal state
 Runtime lifecycle and currentness
 Frame / stack / activation
-InputTarget
 Renderer logical candidate/current participant
 Renderer revision / control projection
 DataAuthority derived from committed current facts
@@ -47,7 +46,7 @@ logical subsystem entry
 
 Frame and Activation facts remain part of the single Main mutation order. Public Frame/Call semantics follow the formal contract: ACK/publication order, post-commit behavior, ambiguous mutation failure and suffix unwind are not reimplemented by platform adapters.
 
-Input delivery is derived from the currently committed InputTarget/Activation facts. A physical input source or Data connection cannot invent a new target outside Main's authority.
+Frame/Activation currentness remains authoritative in Main and is projected through Renderer Control v2. Renderer derives a trusted Top Frame destination lease from that committed snapshot for `"top-frame"` Presentation Event delivery; physical device sources cannot invent or mutate Main authority.
 
 Renderer/Data physical failures do not retroactively rewrite an already accepted Frame outcome. Where failure affects Main-owned currentness, the transition goes through the same Main mutation/failure model rather than through an independent platform recovery state machine.
 
@@ -105,11 +104,11 @@ A concrete platform MAY construct Main together with SharedStateAuthority, Runti
 
 - one Session lifetime has one Main Control Authority;
 - logical currentness is established by Main mutations, not by physical connection existence;
-- Runtime/Frame/InputTarget/Renderer/DataAuthority facts are not duplicated into platform registries;
+- Runtime/Frame/Activation/Renderer/DataAuthority facts are not duplicated into platform registries;
 - stale callbacks/completions cannot mutate a newer Session/Runtime/Renderer identity;
 - terminal/failure transitions converge through Main's existing unwind model;
 - new observable semantics belong in formal contracts/ADR first, not only in this package file.
 
-Current normative references: [Runtime Control v1](../../doc/15-contracts/runtime-control-profile-v1.md), [Frame / Call v1](../../doc/15-contracts/frame-call-protocol-v1.md), [Main ⇄ Renderer Control v1](../../doc/15-contracts/main-renderer-control-v1.md), [Renderer ⇄ Subsystem Data Connection v1](../../doc/15-contracts/renderer-subsystem-data-connection-v1.md), and [Shared State architecture](../../doc/10-architecture/shared-state-system.md).
+Current normative references: [Runtime Control v1](../../doc/15-contracts/runtime-control-profile-v1.md), [Frame / Call v1](../../doc/15-contracts/frame-call-protocol-v1.md), [Main ⇄ Renderer Control v2](../../doc/15-contracts/main-renderer-control-v2.md), [Renderer ⇄ Subsystem Data Connection v1](../../doc/15-contracts/renderer-subsystem-data-connection-v1.md), [Renderer Data Profile v3](../../doc/15-contracts/renderer-data-profile-v3.md), and [Shared State architecture](../../doc/10-architecture/shared-state-system.md).
 
 Qualification/currentness follows [subject and staleness rules](../../doc/30-development/qualification.md); historical milestone labels are provenance only and are intentionally not maintained here.

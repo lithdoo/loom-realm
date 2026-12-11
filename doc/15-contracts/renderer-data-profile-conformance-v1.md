@@ -1,13 +1,13 @@
 # Renderer Data Application Profile v1 Conformance
 
-> 层级：正式契约 / Conformance Specification  
-> 状态：**Frozen / Executable-ready / Not Implemented / Not Qualified**  
+> 层级：正式契约 / Conformance Specification
+> 状态：**Historical / Superseded / Frozen**；current conformance belongs to [Data `/3`](./renderer-data-profile-v3.md) and current package tests
 > Profile identity：`loomrealm.renderer-data/1`；`fixtureSetRevision = 4`
-> Contract：[Profile v1](./renderer-data-profile-v1.md) · [Connection v1](./renderer-subsystem-data-connection-v1.md) · [Input v1](./user-input-v1.md) · [Render v1](./render-update-v1.md) · [Viewport v1](./viewport-state-v1.md)  
-> 完整历史断言基线：[fixture revision-2 原文](./renderer-data-profile-conformance-v1-previewport-baseline.md) · [受保护规则与范围](../30-implementation/viewport-scope-repair-2026-09-16.md)  
+> Contract：[Profile v1](./renderer-data-profile-v1.md) · [Connection v1](./renderer-subsystem-data-connection-v1.md) · [Input v1](./user-input-v1.md) · [Render v1](./render-update-v1.md) · [Viewport v1](./viewport-state-v1.md)
+> 完整历史断言基线：[fixture revision-2 原文](./renderer-data-profile-conformance-v1-previewport-baseline.md) · [受保护规则与范围](../30-implementation/viewport-scope-repair-2026-09-16.md)
 > Decision：[ADR0037](../decisions/0037-direct-profile-v1-preimplementation-viewport-correction.md)；最近复核：2026-09-16
 
-**Docs Freeze已在 subject `4cbf620ebe8aec0e7fb33743813c5d1f2885e6a9` 签署。** 实际 logs/environment/executable SHA 归 implementation ledger。Revision 4 继承 revision-3 的 Viewport/cohort correction 与所有未冲突的历史 correctness fixtures，并由 2026-10-30 pre-release correction 覆盖 common/child capacity gates；`/2` 草案 Superseded，不实现双模式。旧 fixture 结果不能冒充 revision-4 PASS。
+**Historical docs freeze was signed at subject `4cbf620ebe8aec0e7fb33743813c5d1f2885e6a9`.** 本文只保存 `/1` fixture provenance；current implementation accepts only `/3`。旧 fixture/PASS 不能冒充 current qualification。
 
 ## 1. Exact identity + coordinated first-release cohort
 

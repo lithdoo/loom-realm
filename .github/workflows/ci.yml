@@ -186,7 +186,7 @@ jobs:
         with:
           node-version: 24
       - name: Validate Markdown links
-        run: npm run docs:check-links
+        run: npm run docs:check
       - name: Reject links to retired process docs
         run: python3 scripts/check-retired-doc-links.py
       - name: Build VitePress

@@ -1,5 +1,7 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import path from "node:path";
 
 const root = new URL("../../", import.meta.url);
 
@@ -9,7 +11,7 @@ function spawn(command, args, options = {}) {
   return spawnSync(command, args, {
     cwd: new URL(".", root),
     stdio: "inherit",
-    shell: process.platform === "win32",
+    shell: false,
     env: process.env,
     ...options,
   });
@@ -20,7 +22,21 @@ function run(command, args, options = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-const npm = (...args) => run("npm", args);
+const bundledCorepackCli = [
+  path.join(path.dirname(process.execPath), "node_modules", "corepack", "dist", "corepack.js"),
+  path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules", "corepack", "dist", "corepack.js"),
+].find(existsSync);
+
+// Windows cannot execute npm.cmd without a shell, while shell execution loses
+// argv boundaries and breaks an absolute Node path containing spaces. Invoke
+// Corepack's JavaScript entry point directly so packageManager stays pinned.
+const npm = (...args) => {
+  if (process.platform === "win32") {
+    if (!bundledCorepackCli) throw new Error("cannot locate the Corepack CLI beside the active Node.js installation");
+    return run(process.execPath, [bundledCorepackCli, "npm", ...args]);
+  }
+  return run("npm", args);
+};
 const node = (...args) => run(process.execPath, args);
 
 async function collectTestFiles(relativeDir) {
@@ -69,24 +85,6 @@ function buildRegressionStack() {
   npm("run", "build", "-w", "@loomrealm/fsdb-http");
 }
 
-async function packPublishable() {
-  for (const dir of ["packages", "game-libs"]) {
-    const entries = await readdir(new URL(`${dir}/`, root), { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const packagePath = new URL(`${dir}/${entry.name}/package.json`, root);
-      let pkg;
-      try {
-        pkg = JSON.parse(await readFile(packagePath, "utf8"));
-      } catch {
-        continue;
-      }
-      if (pkg.private || !pkg.name) continue;
-      npm("pack", "-w", pkg.name, "--dry-run");
-    }
-  }
-}
-
 function runDesktopTests() {
   node(
     "--test",
@@ -98,9 +96,15 @@ function runDesktopTests() {
   );
 }
 
+function runMinimalConsumer() {
+  npm("test", "-w", "@loomrealm-example/minimal-consumer");
+}
+
 const capabilities = {
   async core() {
     buildRegressionStack();
+    node("--test", "test/repository-governance.test.mjs");
+    runMinimalConsumer();
     await runTestTrees(...REGRESSION_TEST_DIRS);
     npm("run", "build", "-w", "@loomrealm-game/common-controls");
     node("--test", "test/game-common-controls-input-v1/qualification.test.mjs");
@@ -110,6 +114,7 @@ const capabilities = {
 
   async compat() {
     buildRegressionStack();
+    runMinimalConsumer();
     await runTestTrees(...REGRESSION_TEST_DIRS);
   },
 
@@ -188,7 +193,7 @@ const capabilities = {
   },
 
   async pack() {
-    await packPublishable();
+    npm("run", "release:check");
   },
 
   async "full-linux"() {

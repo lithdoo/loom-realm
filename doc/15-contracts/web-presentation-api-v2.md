@@ -1,8 +1,9 @@
 # Web Presentation API v2
 
-> 状态：Active / Normative / Frozen
+> 状态：Historical / Superseded / Frozen
 > 依赖：[Web Presentation API v1](./web-presentation-api-v1.md)、[Session Events v1](./session-events-v1.md)
-> 最近复核：2026-10-21
+> Current API：[Web Presentation API v3](./web-presentation-api-v3.md)
+> 最近复核：2026-11-29
 
 v2 保留 v1 的 Render Data、Render Event、Resource、currentness 与 lifecycle 语义，并把 reverse Custom Event 从 User Input 专用入口升级为通用可信发布入口。
 

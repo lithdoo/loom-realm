@@ -2,6 +2,7 @@ node_modules/
 packages/*/dist/
 game-libs/*/dist/
 apps/*/dist/
+artifacts/
 doc/.vitepress/cache/
 doc/.vitepress/dist/
 doc/.vitepress/.temp/

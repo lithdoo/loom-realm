@@ -97,7 +97,7 @@ const RETIRED_VOCAB = new RegExp(
   ].join("|"),
   "u",
 );
-const RETIRED_VOCAB_ALLOWLIST = new Set(["TODO-shared-state.md"]);
+const RETIRED_VOCAB_ALLOWLIST = new Set(["doc/history/shared-state-rename.md"]);
 const RETIRED_VOCAB_EXTENSIONS = new Set([
   ".ts", ".mts", ".mjs", ".js", ".cjs", ".json", ".md", ".yml", ".yaml", ".css", ".html", ".txt",
 ]);

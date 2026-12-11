@@ -1,11 +1,11 @@
 # LoomRealm 系统架构总览
 
-> 层级：系统架构  
-> 状态：Active Design  
-> 稳定程度：Stable  
-> 主要定义：logical roles、authority/currentness、bootstrap、state/events/render/content placement 与 platform composition  
-> 依赖：[产品总览](../00-overview/product-vision.md)、[文档治理](../00-overview/document-governance.md)  
-> 细化：[平台组合](./platform-composition-system.md)、[运行承载](./runtime-hosting-system.md)、[Shared State](./shared-state-system.md)、[Session Events](./session-events-system.md)、[渲染](./rendering-system.md)、[Subsystem](./subsystem-model.md)、[存储](./storage-system.md)  
+> 层级：系统架构
+> 状态：Active Design
+> 稳定程度：Stable
+> 主要定义：logical roles、authority/currentness、bootstrap、state/events/render/content placement 与 platform composition
+> 依赖：[产品总览](../00-overview/product-vision.md)、[文档治理](../00-overview/document-governance.md)
+> 细化：[平台组合](./platform-composition-system.md)、[运行承载](./runtime-hosting-system.md)、[Shared State](./shared-state-system.md)、[Session Events](./session-events-system.md)、[渲染](./rendering-system.md)、[Subsystem](./subsystem-model.md)、[存储](./storage-system.md)
 > 最近复核：2026-10-13
 
 本文描述 Current system-level responsibility / authority / topology。精确 wire、ABI、error、limit 与 conformance semantics 由 [正式契约](../15-contracts/README.md) 拥有；实现位置由 [模块文档](../20-modules/README.md) 拥有；qualification 规则由 [30-development](../30-development/qualification.md) 拥有。
@@ -16,11 +16,11 @@
 | --- | --- | --- |
 | Game Package | logical installation document validation | runtime authority / executable host |
 | Platform Launcher | current-platform PREPARE、binding、preflight | business semantics |
-| Main | Session / Runtime / Frame / Activation / InputTarget / DataAuthority / failure unwind | shared business state / DOM |
-| Shared State | session shared mutable Records、versions、OCC、commit revision | Frame/InputTarget / persistence policy |
+| Main | Session / Runtime / Frame / Activation / Renderer currentness / DataAuthority / failure unwind | shared business state / DOM / device input |
+| Shared State | session shared mutable Records、versions、OCC、commit revision | Frame/Activation/DataAuthority / persistence policy |
 | Session Events | Session-scoped transient exact-channel routing / bounded serial delivery | business truth / history / RPC / control flow |
-| Subsystem | domain execution、local business state、Input Interest、Render Domains | platform host / Renderer replica |
-| Renderer | current readonly replica、Input producer gate、presentation projection inputs | authoritative game state |
+| Subsystem | domain execution、local business state、Presentation Interest/Event、Render Domains | platform host / Renderer replica |
+| Renderer | current readonly replica、Viewport publication、Presentation frame gate/projection | authoritative game state / physical device semantics |
 | Content | readonly prepared installation definitions/resources | mutable session state |
 | Platform composition | Process/Worker/Port/Window/Service Worker wiring | second application authority |
 
@@ -54,14 +54,14 @@ Web presentation bootstrap独立于 logical game/runtime bootstrap；Window/docu
 Main                           Shared State                     Session Events
 Control Authority              Business State Authority        Transient Distribution
 Session/Runtime/Frame          Records / versions              exact-channel routing
-Activation/InputTarget         OCC / global commit revision    subscriptions
+Activation/DataAuthority       OCC / global commit revision    subscriptions
 DataAuthority                  subscriptions                   serial bounded delivery
 failure unwind                 mutation result                 no business truth
 ```
 
-Shared State operation 不创建、消费或验证 Frame/Activation/InputTarget authority。Shared State fatal 可以报告 Session-fatal fact，但 **Main 唯一提交 Session terminal 与 Runtime/Frame unwind**。
+Shared State operation 不创建、消费或验证 Frame/Activation/DataAuthority。Shared State fatal 可以报告 Session-fatal fact，但 **Main 唯一提交 Session terminal 与 Runtime/Frame unwind**。
 
-Session Events 同样不创建、消费或验证 Frame/Activation/InputTarget authority。`SessionEventHub` invariant fatal MUST self-terminal before reporting Session-fatal fact；仍由 Main / Session lifecycle owner 提交 terminal/unwind。
+Session Events 同样不创建、消费或验证 Frame/Activation/DataAuthority。`SessionEventHub` invariant fatal MUST self-terminal before reporting Session-fatal fact；仍由 Main / Session lifecycle owner 提交 terminal/unwind。
 
 State / Event placement rule：
 
@@ -104,11 +104,13 @@ Slow consumer如果无法继续保持 bounded delivery，该 subscription 显式
 
 Save/Load 是 business workflow，不是 Shared State lifecycle authority：业务 Subsystem 自行读取/解释 persistence data，再使用普通 SharedStateClient read/commit。
 
-## 4. Renderer Data / Input / Render
+## 4. Renderer Data / Presentation / Render
 
 Renderer Data identity/currentness 建立在 current Session、Renderer、subsystem key、generation 与 profile 上。Same-generation Data reconnect 只替换 Data physical pair；Renderer reload 产生 fresh logical participant。
 
-Input admission 必须同时满足 current Data、Main InputTarget、active Activation、Subsystem Interest 与 physical producer gate。
+Renderer Data current profile 固定为 `loomrealm.renderer-data/3`：Subsystem → Renderer 传递 Render Update 与 Presentation Interest，Renderer → Subsystem 传递 Viewport State 与 Frame-targeted Presentation Event。协议不包含 Framework `input.*` family。
+
+Top-frame Presentation Event admission 必须同时满足 current Control v2 Top Frame lease、current Data `/3` binding、active Frame/Activation 与 Subsystem Presentation Interest。物理 Keyboard/Pointer/Gamepad 采集和按键映射属于 `game-libs/` 业务组件；Main 不维护 `InputTarget`，Renderer 也不拥有通用设备输入 authority。
 
 Render authoritative flow：
 
@@ -156,7 +158,7 @@ SessionEventHub MAY later split into dedicated process without changing author/p
 
 ```text
 Window
-    Renderer / Input / Viewport / Presentation
+    Renderer / Viewport / Presentation
         ↕
 Session Worker
     Main + Shared State + SessionEventHub
@@ -204,8 +206,8 @@ tools/      import/development tooling
 framework → concrete game/example
 Business Definition → browser/platform/protocol authority
 Renderer → direct Shared State authority
-Shared State → Main Frame/Activation/InputTarget authority
-Session Events → Main Frame/Activation/InputTarget authority
+Shared State → Main Frame/Activation/DataAuthority
+Session Events → Main Frame/Activation/DataAuthority
 Session Events → direct Shared/Shared State mutation authority
 DOM → Store reverse authority
 runtime business code → tools/*
@@ -218,10 +220,10 @@ Launch / Hosting       Game Package + Platform profiles + RuntimeHosting
 Control                Main + Runtime Control + Frame/Call
 Shared business state  Shared State (target rename: Shared State)
 Cross-domain events    Session Events v1
-Data / Input / Render  Renderer Data + Input + Render Update + Viewport
-Presentation           Web Presentation Config/API + business WC
+Data / Render          Renderer Data `/3` + Render Update + Viewport
+Presentation           Presentation Interest/Event + Web Presentation Config/API + business WC
 Content                Content API + FSDB/PWA physical realizations
-Game domain            game-libs/map and other game libraries
+Game domain            reusable libraries under `game-libs/`; Map/Battle product ownership is external PokeMan
 Products               Desktop/Hostra + PWA
 ```
 

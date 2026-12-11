@@ -9,11 +9,11 @@ LoomRealm 分为 **framework/runtime (`packages/`) → reusable game business (`
 | Capability | Current responsibility | Owner / docs | Validation examples |
 | --- | --- | --- | --- |
 | Foundation / Wire / Game Package | 基础类型、bounded message mechanics、logical game topology/validation | `packages/foundation`、`packages/wire`、[`game-package`](../game-package/README.md) | workspace tests / contract conformance |
-| Main / Runtime Control | Session、Runtime、Frame、Activation、InputTarget、DataAuthority 与 failure unwind | `packages/main`、`packages/runtime-control`、[`Main`](../main-system/README.md) | runtime/main qualification suites |
+| Main / Runtime Control | Session、Runtime、Frame、Activation、Renderer currentness、DataAuthority 与 failure unwind | `packages/main`、`packages/runtime-control`、[`Main`](../main-system/README.md) | runtime/main qualification suites |
 | Shared State | Session shared mutable Records、versions、OCC、subscriptions、commit revision | `packages/shared-state`、[architecture](../../10-architecture/shared-state-system.md) | `test:shared-state` + integration |
 | Session Events | Session-scoped transient exact-channel routing、bounded serial delivery、replaceable Runtime client | `packages/session-events`、[module](../session-events/README.md) | `test:session-events:packages` + qualification |
-| Subsystem | Domain execution、local business state、Input Interest、Render Domains、Content author API | `packages/subsystem`、[Subsystem](../../10-architecture/subsystem-model.md) | subsystem/render/content tests |
-| Renderer / Web Presentation | current replica、input producer gate、resource client、Web Projector 与 DOM projection | `packages/renderer` 与 related packages、[Renderer](../web-renderer/README.md) | render/input/presentation + Chromium |
+| Subsystem | Domain execution、local business state、Presentation Interest/Event、Render Domains、Content author API | `packages/subsystem`、[Subsystem](../../10-architecture/subsystem-model.md) | subsystem/render/content tests |
+| Renderer / Web Presentation | current replica、Viewport publisher、Presentation frame gate、resource client、Web Projector 与 DOM projection | `packages/renderer` 与 related packages、[Renderer](../web-renderer/README.md) | render/presentation + Chromium |
 | Content / FSDB | readonly FSDB core、HTTP projection、platform Content service、Subsystem ContentClient | `packages/fsdb`、`packages/fsdb-http`、[Content](../fsdb-content-service/README.md) | content/FSDB/importer suites |
 | Desktop / Hostra | Hostra owns Electron/BrowserWindow；LoomRealm Desktop plain Node child composes runtime/data/content | `apps/desktop`、[Desktop](../desktop-host/README.md) | Hostra/Desktop E2E |
 | PWA | Window + Session Worker + Subsystem Workers + Service Worker product composition | `apps/pwa`、[`game-launcher-pwa`](../../../packages/game-launcher-pwa)、[PWA](../pwa-host/README.md) | PWA browser/product qualification |
@@ -34,7 +34,7 @@ Game Entry
 → Web Projector / game-owned Web Components
 ```
 
-输入方向相反，但必须经过 Renderer producer gate、current Data identity、Main InputTarget/Activation 和 Subsystem Interest。Content 通过 prepared readonly boundary 进入业务，不与 mutable Shared State 或 Render replica 混为一类 authority。
+Presentation Event 方向相反：业务 Web Component 只能发布 name/channel/data；Framework 从 current Control v2 Top Frame 派生可信 destination lease，并经 Data `/3` 的 Interest/currentness gate 投递给 Subsystem。物理设备输入由 game-owned component 映射为这种通用事件，不进入 Main authority。Content 通过 prepared readonly boundary 进入业务，不与 mutable Shared State 或 Render replica 混为一类 authority。
 
 ## 使用约定
 

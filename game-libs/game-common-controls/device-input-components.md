@@ -1,9 +1,9 @@
 # 设备输入 Web Components
 
 > 状态：**Implemented / Qualified（2026-10-21）**
-> 位置：`game-libs/game-common-controls/device-input-components.md`  
-> 调用形状：[emitCustomEvent 扩展](./emit-custom-event.md)  
-> 设备语义来源：[User Input v1](../../doc/15-contracts/user-input-v1.md) 中的 Keyboard / Pointer / Gamepad 规范载荷，以及迁移前 [browser-input-source.ts](../../packages/renderer/src/browser-input-source.ts) 的采集行为  
+> 位置：`game-libs/game-common-controls/device-input-components.md`
+> 调用形状：[emitCustomEvent 扩展](./emit-custom-event.md)
+> 设备语义来源：[Game Common Controls Input v1](../../doc/15-contracts/game-common-controls-input-v1.md) 与当前 [`browser/`](./browser/device-input.browser.ts) 实现；旧 Framework User Input 与 renderer sampler 仅保留在 Git 历史
 > 现行契约：[Game Common Controls Input v1](../../doc/15-contracts/game-common-controls-input-v1.md)、[Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md)、[Session Events v1](../../doc/15-contracts/session-events-v1.md)
 
 本文只定义三个设备 Web Component 如何按 [emitCustomEvent 扩展](./emit-custom-event.md) 生产用户输入。框架输入层的删除范围不在这里重复。本文不修改已冻结契约，也不修改同目录既有设计文档。
@@ -36,7 +36,7 @@ Subsystem RenderDomain
 
 ## 2. 发送形状
 
-设备事件始终显式传入 `broadcast: true` 和对应的标准通道。`data` 就是该通道的 User Input v1 载荷，不再包一层 `{ channel, payload }`。
+设备事件始终显式传入 `broadcast: true` 和对应的标准通道。`data` 就是该通道的 Game Common Controls Input v1 载荷，不再包一层 `{ channel, payload }`。
 
 ~~~ts
 context.emitCustomEvent(
@@ -102,7 +102,7 @@ context.emitCustomEvent(
 
 ## 3. 六个通道与载荷
 
-通道名和载荷形状保持 User Input v1。组件不改键名、数值范围、按钮名和数量上限。
+通道名和载荷形状以 Game Common Controls Input v1 为准。组件不改键名、数值范围、按钮名和数量上限。
 
 | options.channel | name | data |
 | --- | --- | --- |

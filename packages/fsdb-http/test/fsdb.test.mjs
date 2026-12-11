@@ -411,7 +411,7 @@ conformance(["API-007", "API-008", "LIFE-006"], "service.close waits for an alre
 
 conformance(["BOUNDARY-001", "BOUNDARY-003"], "has no runtime framework dependency or higher-layer authority", async () => {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(manifest.dependencies ?? {}, { "@loomrealm/fsdb": "0.1.0-alpha.0" });
+  assert.deepEqual(manifest.dependencies ?? {}, { "@loomrealm/fsdb": manifest.version });
   const source = await readFile(new URL("../src/public.ts", import.meta.url), "utf8");
   assert.equal(/express|koa|fastify|hono|installationId|game package/i.test(source), false);
 });

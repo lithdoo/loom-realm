@@ -1,12 +1,12 @@
 # 渲染系统
 
-> 层级：系统架构  
-> 状态：Active Design  
-> 稳定程度：M11 Render Replication / M13 Web Presentation **Frozen / Implemented / Qualified**
-> 主要定义：Subsystem Render authority、Renderer replica、Session/DataAuthority currentness、wire-node identity、thin Web projection、deterministic body ordering  
-> 依赖：[系统架构总览](./system-overview.md)  
-> 正式化：[Render Update v1](../15-contracts/render-update-v1.md)、[Web Presentation Config v1](../15-contracts/web-presentation-config-v1.md)、[Web Presentation API v1](../15-contracts/web-presentation-api-v1.md)  
-> 决策：[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)  
+> 层级：系统架构
+> 状态：Active Design
+> 稳定程度：**Frozen / Implemented / Qualified**
+> 主要定义：Subsystem Render authority、Renderer replica、Session/DataAuthority currentness、wire-node identity、thin Web projection、deterministic body ordering
+> 依赖：[系统架构总览](./system-overview.md)
+> 正式化：[Renderer Control v2](../15-contracts/main-renderer-control-v2.md)、[Renderer Data Profile v3](../15-contracts/renderer-data-profile-v3.md)、[Render Update v1](../15-contracts/render-update-v1.md)、[Frame-targeted Presentation Event v1](../15-contracts/frame-targeted-presentation-event-v1.md)、[Web Presentation Config v1](../15-contracts/web-presentation-config-v1.md)、[Web Presentation API v3](../15-contracts/web-presentation-api-v3.md)
+> 决策：[ADR 0031](../decisions/0031-business-owned-web-component-projection.md)
 > 最近复核：2026-09-09
 
 ---
@@ -65,7 +65,7 @@ Same-generation carrier replacement只重建 carrier-local baseline，不创建�
 
 ---
 
-## 3. M11 Store — Frozen
+## 3. Store — Frozen
 
 ```text
 render.domains
@@ -79,11 +79,11 @@ render.event
 → transient trace only
 ```
 
-Failed authoritative mutation不修改 current Store。Fresh carrier先 Registry，再为每个 current Domain建立 fresh baseline。M13不修改这些 semantics，也不新增 public Store/subscription。
+Failed authoritative mutation不修改 current Store。Fresh carrier先 Registry，再为每个 current Domain建立 fresh baseline。Presentation integration不修改这些 semantics，也不新增 public Store/subscription。
 
 ---
 
-## 4. M13 Reevaluation Boundary
+## 4. Reevaluation Boundary
 
 Projector不得直接消费 raw Render wire。Presentation运行后 only production triggers：
 
@@ -202,7 +202,7 @@ subsystemKey UTF-8 lexical ascending
 → roots order
 ```
 
-M11 `zIndex/domainId`只定义 Subsystem 内 logical order；M13 的 `subsystemKey` 只提供 deterministic physical concatenation，不定义 cross-Subsystem visual stacking。Actual layout/stacking属于 business WC/CSS。
+`zIndex/domainId`只定义 Subsystem 内 logical order；`subsystemKey` 只提供 deterministic physical concatenation，不定义 cross-Subsystem visual stacking。Actual layout/stacking属于 business WC/CSS。
 
 Frozen subsystem element不得因为其他 subsystem更新被 detach/recreate。
 
@@ -221,7 +221,7 @@ ordered browser bootstrap
 window.onload start barrier
 ```
 
-API v1负责：
+API v3负责：
 
 ```text
 receiveRenderContext
@@ -229,6 +229,7 @@ receiveRenderData
 PresentationResourceClient
 Session/DataAuthority/currentness browser-observable semantics
 Window resource lifetime
+owner-only / session-wide / top-frame Presentation Event publication
 ```
 
 Config source与 private href/src binding属于 concrete app/Renderer Window composition。
@@ -271,7 +272,7 @@ Latch后 authority/Store可以变化，但 failed Window physical DOM保持 froz
 
 Receiver/resource/ordinary DOM failure保持 presentation-local best effort。任何 presentation failure都不 rollback Store、不 mutate Main/Subsystem、不自动 fail Runtime/Frame。
 
-M13不定义 RenderEvent → WC/DOM ABI。
+`render.event` 继续只投递给 exact live receiver，不进入 Store；Web Presentation v3 的 reverse custom event publication独立于 Render Event，并按 owner-only、Session-wide 或 Top Frame 三种路径分流。
 
 ---
 
@@ -289,6 +290,6 @@ Core invariants：
 6. deterministic body order不产生 global layout authority；
 7. DOM不 reverse-sync Store；
 8. structural failure fail-closed且 permanently freezes failed Window；
-9. M13不建立 second Store/topology、public PresentationState、component loader/registry、AssetManager、layout/layer framework或 RenderEvent WC ABI。
+9. Presentation integration不建立 second Store/topology、public PresentationState、component loader/registry、AssetManager 或 layout/layer framework。
 
-M13 设计已冻结；实施期间只允许选择不改变上述 observable semantics 的 private mechanics。
+当前设计已冻结；实现只允许选择不改变上述 observable semantics 的 private mechanics。

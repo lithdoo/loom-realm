@@ -8,7 +8,7 @@ const read = async (relative) => (await readFile(new URL(relative, root), "utf8"
 
 test("active workflow surface is compact and product-neutral", async () => {
   const files = (await readdir(new URL(".github/workflows/", root))).sort();
-  assert.deepEqual(files, ["ci.yml", "deploy-pages.yml", "full-qualification.yml"]);
+  assert.deepEqual(files, ["ci.yml", "deploy-pages.yml", "full-qualification.yml", "release-beta.yml"]);
   assert.ok(files.every((name) => !/^m\d+/i.test(name)));
   for (const former of ["runner-diagnostics.yml", "deploy-pokeman-staging.yml", "pokeman-staging-qualification.yml"]) {
     assert.ok(!files.includes(former));
@@ -74,6 +74,11 @@ test("daily CI has one fail-closed summary and no Map or Battle product lane", a
     assert.doesNotMatch(source, /run-capability\.mjs (?:map|battle)/);
   }
   assert.match(runner, /await runTestTrees\(\.\.\.REGRESSION_TEST_DIRS\)/);
+  assert.match(runner, /npm\("test", "-w", "@loomrealm-example\/minimal-consumer"\)/);
+  assert.match(runner, /test\/repository-governance\.test\.mjs/);
+  assert.match(runner, /shell: false/);
+  assert.match(runner, /bundledCorepackCli/);
+  assert.match(runner, /\[bundledCorepackCli, "npm", \.\.\.args\]/);
   assert.doesNotMatch(ci, /--no-sandbox|ELECTRON_DISABLE_SANDBOX/);
 });
 

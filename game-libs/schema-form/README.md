@@ -81,5 +81,5 @@ Restore 是 Runtime Session-owned one-shot：只有 retained `restorePending=tru
 ## 文档入口
 
 - [Schema Form v1 Design](./DESIGN.md) — V1 normative SSOT。
-- [Web Presentation API v1](../../doc/15-contracts/web-presentation-api-v1.md) — generic WC projection/custom event contract。
+- [Web Presentation API v3](../../doc/15-contracts/web-presentation-api-v3.md) — generic WC projection/custom event contract。
 - [Render Update v1](../../doc/15-contracts/render-update-v1.md) — retained Render state/Event contract。
