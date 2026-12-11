@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/fsdb-http",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "type": "module",
   "description": "Read-only HTTP adapter for filesystem-backed FSDB directories.",
   "main": "./dist/index.js",
@@ -24,7 +24,7 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/fsdb": "0.1.0-beta.0"
+    "@loomrealm/fsdb": "0.1.0-beta.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

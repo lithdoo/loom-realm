@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm-game/schema-form",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -28,11 +28,11 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@loomrealm/subsystem": "0.1.0-beta.0"
+    "@loomrealm/subsystem": "0.1.0-beta.1"
   },
   "devDependencies": {
     "@awesome.me/webawesome": "3.14.0",
-    "@loomrealm/renderer": "0.1.0-beta.0",
+    "@loomrealm/renderer": "0.1.0-beta.1",
     "esbuild": "0.25.9",
     "lit": "3.3.3",
     "typescript": "5.9.2"

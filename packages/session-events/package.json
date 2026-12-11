@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/session-events",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "type": "module",
   "description": "Platform-neutral LoomRealm Session Events v1 hub and runtime client.",
   "main": "./dist/index.js",
@@ -22,8 +22,8 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.0",
-    "@loomrealm/wire": "0.1.0-beta.0"
+    "@loomrealm/foundation": "0.1.0-beta.1",
+    "@loomrealm/wire": "0.1.0-beta.1"
   },
   "devDependencies": {
     "typescript": "^5.5.0"

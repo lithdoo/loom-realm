@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/game-launcher-hostra",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "type": "module",
   "description": "Hostra Game launcher and Node Subsystem Runner.",
   "main": "./dist/index.js",
@@ -28,17 +28,17 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.0",
-    "@loomrealm/game-package": "0.1.0-beta.0",
-    "@loomrealm/platform-ports": "0.1.0-beta.0",
-    "@loomrealm/shared-state": "0.1.0-beta.0",
-    "@loomrealm/session-events": "0.1.0-beta.0",
-    "@loomrealm/subsystem": "0.1.0-beta.0",
-    "@loomrealm/wire": "0.1.0-beta.0",
-    "ws": "8.21.3"
+    "@loomrealm/foundation": "0.1.0-beta.1",
+    "@loomrealm/game-package": "0.1.0-beta.1",
+    "@loomrealm/platform-ports": "0.1.0-beta.1",
+    "@loomrealm/shared-state": "0.1.0-beta.1",
+    "@loomrealm/session-events": "0.1.0-beta.1",
+    "@loomrealm/subsystem": "0.1.0-beta.1",
+    "@loomrealm/wire": "0.1.0-beta.1",
+    "ws": "8.23.2"
   },
   "devDependencies": {
-    "@loomrealm/main": "0.1.0-beta.0",
+    "@loomrealm/main": "0.1.0-beta.1",
     "@types/node": "^20.0.0",
     "@types/ws": "^8.18.1",
     "typescript": "^5.5.0"

@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/shared-state",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "type": "module",
   "description": "Platform-neutral Shared State v1 authority and runtime client.",
   "main": "./dist/index.js",
@@ -26,8 +26,8 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.0",
-    "@loomrealm/wire": "0.1.0-beta.0"
+    "@loomrealm/foundation": "0.1.0-beta.1",
+    "@loomrealm/wire": "0.1.0-beta.1"
   },
   "devDependencies": {
     "typescript": "^5.5.0"

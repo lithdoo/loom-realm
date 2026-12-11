@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm-example/minimal-consumer",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "private": true,
   "type": "module",
   "description": "Minimal runnable consumer of a LoomRealm Beta package.",
@@ -10,7 +10,7 @@
     "test": "node index.mjs"
   },
   "dependencies": {
-    "@loomrealm/wire": "0.1.0-beta.0"
+    "@loomrealm/wire": "0.1.0-beta.1"
   },
   "engines": {
     "node": ">=20"
