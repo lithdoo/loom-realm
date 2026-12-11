@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, rm, stat, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -29,11 +30,27 @@ try {
   const tarball = path.join(temporary, packed.filename);
   execFileSync("tar", ["-xzf", tarball, "-C", temporary]);
   const packageRoot = path.join(temporary, "package");
-  await symlink(
-    path.join(root, "node_modules"),
-    path.join(packageRoot, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  const workspace = path.join(root, "packages", "game-launcher-hostra", "package.json");
+  const resolve = createRequire(workspace);
+  const manifest = JSON.parse(await readFile(workspace, "utf8"));
+  // Resolve from the workspace: npm may install dependencies locally instead of
+  // hoisting them into the repository's node_modules.
+  for (const dependency of Object.keys(manifest.dependencies)) {
+    let directory;
+    for (const searchPath of resolve.resolve.paths(dependency) ?? []) {
+      const candidatePath = path.join(searchPath, dependency);
+      const candidate = await readFile(path.join(candidatePath, "package.json"), "utf8")
+        .then(JSON.parse, error => { if (error.code === "ENOENT") return null; throw error; });
+      if (candidate?.name === dependency) {
+        directory = await realpath(candidatePath);
+        break;
+      }
+    }
+    if (!directory) throw new Error(`Cannot locate installed dependency: ${dependency}`);
+    const destination = path.join(packageRoot, "node_modules", dependency);
+    await mkdir(path.dirname(destination), { recursive: true });
+    await symlink(directory, destination, process.platform === "win32" ? "junction" : "dir");
+  }
   const entry = path.join(packageRoot, "dist", "index.js");
   const runner = path.join(packageRoot, "dist", "runner", "entry.js");
   if (!(await stat(entry)).isFile() || !(await stat(runner)).isFile()) {
