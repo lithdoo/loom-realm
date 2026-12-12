@@ -157,7 +157,17 @@ export async function inspectInstallationStorage(requiredBytes = 0): Promise<Ins
   return Object.freeze({ estimate, persistence });
 }
 
+// Shared across product scopes and tabs on this origin. Installs may proceed in
+// parallel; maintenance waits until every installer has published or rolled back.
+const INSTALLATION_LOCK = "loomrealm-pwa-installations-v1:maintenance";
+
 async function installPwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
+  if (signal?.aborted) throw signal.reason;
+  return navigator.locks.request(INSTALLATION_LOCK, { mode: "shared", ...(signal ? { signal } : {}) },
+    () => writePwaBundleRecord(bundle, signal));
+}
+
+async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
   if (signal?.aborted) throw signal.reason;
   const value = exact(bundle, ["formatVersion", "gameEntryText", "launchManifestText", "content", "executables"], "PWA installation bundle");
   if (
@@ -291,6 +301,10 @@ export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInst
 }
 
 export async function collectInstallationGarbage(): Promise<number> {
+  return navigator.locks.request(INSTALLATION_LOCK, () => collectUnpublishedInstallations());
+}
+
+async function collectUnpublishedInstallations(): Promise<number> {
   let count = 0;
   for (const installation of await listInstallations()) {
     if (installation.state !== "staging" && installation.state !== "invalid") continue;
@@ -304,6 +318,10 @@ export async function collectInstallationGarbage(): Promise<number> {
 }
 
 export async function uninstallPwaInstallation(installationId: string): Promise<void> {
+  return navigator.locks.request(INSTALLATION_LOCK, () => removePwaInstallation(installationId));
+}
+
+async function removePwaInstallation(installationId: string): Promise<void> {
   const retired = await retireInstallation(installationId);
   if (retired === null) return;
   await removeInstallationObjects(retired.rootId);
