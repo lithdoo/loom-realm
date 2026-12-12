@@ -14,11 +14,10 @@ import {
   markInstallationInvalid,
   publishInstallation,
   putInstallation,
-  readInstallationObject,
+  openInstallationObjects,
   removeInstallationObjects,
   removeInstallationRecord,
   retireInstallation,
-  writeInstallationObject,
   type PwaInstallationRecord,
   type StoredContentIndexEntry,
   type StoredObjectRef,
@@ -133,10 +132,10 @@ async function hash(bytes: Uint8Array): Promise<string> {
   return `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-async function storeObject(rootId: string, bytes: Uint8Array, mime: string): Promise<StoredObjectRef> {
+async function storeObject(objects: Awaited<ReturnType<typeof openInstallationObjects>>, bytes: Uint8Array, mime: string): Promise<StoredObjectRef> {
   const contentVersion = await hash(bytes);
-  await writeInstallationObject(rootId, contentVersion, bytes);
-  const observed = await readInstallationObject(rootId, contentVersion);
+  await objects.write(contentVersion, bytes);
+  const observed = await objects.read(contentVersion);
   if (observed.byteLength !== bytes.byteLength || await hash(observed) !== contentVersion) throw new Error("Installation object verification failed");
   return Object.freeze({ contentVersion, size: bytes.byteLength, mime });
 }
@@ -238,18 +237,19 @@ async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: Ab
     // staging becomes visible but before any publish can occur.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (signal?.aborted) throw signal.reason;
-    const gameEntry = await storeObject(rootId, gameBytes, "application/json; charset=utf-8");
+    const objects = await openInstallationObjects(rootId);
+    const gameEntry = await storeObject(objects, gameBytes, "application/json; charset=utf-8");
     if (signal?.aborted) throw signal.reason;
-    const launchManifest = await storeObject(rootId, manifestBytes, "application/json; charset=utf-8");
+    const launchManifest = await storeObject(objects, manifestBytes, "application/json; charset=utf-8");
     if (signal?.aborted) throw signal.reason;
     const contentIndex: StoredContentIndexEntry[] = [Object.freeze({ kind: "manifest", ...gameEntry })];
     for (const entry of contentBodies) {
-      contentIndex.push(Object.freeze({ kind: entry.kind, databasePath: entry.databasePath, namespace: entry.namespace, key: entry.key, ...await storeObject(rootId, entry.bytes, entry.mime) }));
+      contentIndex.push(Object.freeze({ kind: entry.kind, databasePath: entry.databasePath, namespace: entry.namespace, key: entry.key, ...await storeObject(objects, entry.bytes, entry.mime) }));
       if (signal?.aborted) throw signal.reason;
     }
     const storedExecutable = new Map<string, StoredObjectRef>();
     for (const entry of executableSources) {
-      const stored = await storeObject(rootId, entry.bytes, entry.mime);
+      const stored = await storeObject(objects, entry.bytes, entry.mime);
       storedExecutable.set(entry.logicalModule, stored);
       if (signal?.aborted) throw signal.reason;
     }
