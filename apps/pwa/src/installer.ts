@@ -14,11 +14,10 @@ import {
   markInstallationInvalid,
   publishInstallation,
   putInstallation,
-  readInstallationObject,
+  openInstallationObjects,
   removeInstallationObjects,
   removeInstallationRecord,
   retireInstallation,
-  writeInstallationObject,
   type PwaInstallationRecord,
   type StoredContentIndexEntry,
   type StoredObjectRef,
@@ -26,10 +25,7 @@ import {
 
 const encoder = new TextEncoder();
 const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
-const MAX_CONTENT_ENTRIES = 4_096;
-const MAX_EXECUTABLE_MODULES = 1_024;
-const MAX_OBJECT_BYTES = 64 * 1024 * 1024;
-const MAX_INSTALLATION_BYTES = 256 * 1024 * 1024;
+import { MAX_CONTENT_ENTRIES, MAX_EXECUTABLE_MODULES, MAX_OBJECT_BYTES, MAX_INSTALLATION_BYTES } from "./installation-limits.mjs";
 
 function mimeTokenCharacter(value: string): boolean {
   return /^[A-Za-z0-9!#$%&'*+.^_`|~-]$/.test(value);
@@ -136,10 +132,10 @@ async function hash(bytes: Uint8Array): Promise<string> {
   return `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-async function storeObject(rootId: string, bytes: Uint8Array, mime: string): Promise<StoredObjectRef> {
+async function storeObject(objects: Awaited<ReturnType<typeof openInstallationObjects>>, bytes: Uint8Array, mime: string): Promise<StoredObjectRef> {
   const contentVersion = await hash(bytes);
-  await writeInstallationObject(rootId, contentVersion, bytes);
-  const observed = await readInstallationObject(rootId, contentVersion);
+  await objects.write(contentVersion, bytes);
+  const observed = await objects.read(contentVersion);
   if (observed.byteLength !== bytes.byteLength || await hash(observed) !== contentVersion) throw new Error("Installation object verification failed");
   return Object.freeze({ contentVersion, size: bytes.byteLength, mime });
 }
@@ -160,7 +156,17 @@ export async function inspectInstallationStorage(requiredBytes = 0): Promise<Ins
   return Object.freeze({ estimate, persistence });
 }
 
+// Shared across product scopes and tabs on this origin. Installs may proceed in
+// parallel; maintenance waits until every installer has published or rolled back.
+const INSTALLATION_LOCK = "loomrealm-pwa-installations-v1:maintenance";
+
 async function installPwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
+  if (signal?.aborted) throw signal.reason;
+  return navigator.locks.request(INSTALLATION_LOCK, { mode: "shared", ...(signal ? { signal } : {}) },
+    () => writePwaBundleRecord(bundle, signal));
+}
+
+async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
   if (signal?.aborted) throw signal.reason;
   const value = exact(bundle, ["formatVersion", "gameEntryText", "launchManifestText", "content", "executables"], "PWA installation bundle");
   if (
@@ -231,18 +237,19 @@ async function installPwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: 
     // staging becomes visible but before any publish can occur.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (signal?.aborted) throw signal.reason;
-    const gameEntry = await storeObject(rootId, gameBytes, "application/json; charset=utf-8");
+    const objects = await openInstallationObjects(rootId);
+    const gameEntry = await storeObject(objects, gameBytes, "application/json; charset=utf-8");
     if (signal?.aborted) throw signal.reason;
-    const launchManifest = await storeObject(rootId, manifestBytes, "application/json; charset=utf-8");
+    const launchManifest = await storeObject(objects, manifestBytes, "application/json; charset=utf-8");
     if (signal?.aborted) throw signal.reason;
     const contentIndex: StoredContentIndexEntry[] = [Object.freeze({ kind: "manifest", ...gameEntry })];
     for (const entry of contentBodies) {
-      contentIndex.push(Object.freeze({ kind: entry.kind, databasePath: entry.databasePath, namespace: entry.namespace, key: entry.key, ...await storeObject(rootId, entry.bytes, entry.mime) }));
+      contentIndex.push(Object.freeze({ kind: entry.kind, databasePath: entry.databasePath, namespace: entry.namespace, key: entry.key, ...await storeObject(objects, entry.bytes, entry.mime) }));
       if (signal?.aborted) throw signal.reason;
     }
     const storedExecutable = new Map<string, StoredObjectRef>();
     for (const entry of executableSources) {
-      const stored = await storeObject(rootId, entry.bytes, entry.mime);
+      const stored = await storeObject(objects, entry.bytes, entry.mime);
       storedExecutable.set(entry.logicalModule, stored);
       if (signal?.aborted) throw signal.reason;
     }
@@ -294,6 +301,10 @@ export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInst
 }
 
 export async function collectInstallationGarbage(): Promise<number> {
+  return navigator.locks.request(INSTALLATION_LOCK, () => collectUnpublishedInstallations());
+}
+
+async function collectUnpublishedInstallations(): Promise<number> {
   let count = 0;
   for (const installation of await listInstallations()) {
     if (installation.state !== "staging" && installation.state !== "invalid") continue;
@@ -307,6 +318,10 @@ export async function collectInstallationGarbage(): Promise<number> {
 }
 
 export async function uninstallPwaInstallation(installationId: string): Promise<void> {
+  return navigator.locks.request(INSTALLATION_LOCK, () => removePwaInstallation(installationId));
+}
+
+async function removePwaInstallation(installationId: string): Promise<void> {
   const retired = await retireInstallation(installationId);
   if (retired === null) return;
   await removeInstallationObjects(retired.rootId);

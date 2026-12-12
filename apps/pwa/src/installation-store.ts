@@ -177,6 +177,10 @@ function objectName(contentVersion: string): string {
 export async function writeInstallationObject(rootId: string, contentVersion: string, bytes: Uint8Array): Promise<void> {
   const directory = await installationDirectory(rootId, true);
   const objects = await directory.getDirectoryHandle("objects", { create: true });
+  await writeObject(objects, contentVersion, bytes);
+}
+
+async function writeObject(objects: FileSystemDirectoryHandle, contentVersion: string, bytes: Uint8Array): Promise<void> {
   const file = await objects.getFileHandle(objectName(contentVersion), { create: true });
   const writer = await file.createWritable();
   try { await writer.write(bytes.slice().buffer as ArrayBuffer); await writer.close(); }
@@ -190,8 +194,25 @@ export async function writeInstallationObject(rootId: string, contentVersion: st
 export async function readInstallationObject(rootId: string, contentVersion: string): Promise<Uint8Array> {
   const directory = await installationDirectory(rootId, false);
   const objects = await directory.getDirectoryHandle("objects", { create: false });
+  return readObject(objects, contentVersion);
+}
+
+async function readObject(objects: FileSystemDirectoryHandle, contentVersion: string): Promise<Uint8Array> {
   const file = await objects.getFileHandle(objectName(contentVersion), { create: false });
   return new Uint8Array(await (await file.getFile()).arrayBuffer());
+}
+
+/** Scoped to one installer while its maintenance lock prevents concurrent GC. */
+export async function openInstallationObjects(rootId: string): Promise<{
+  write(contentVersion: string, bytes: Uint8Array): Promise<void>;
+  read(contentVersion: string): Promise<Uint8Array>;
+}> {
+  const directory = await installationDirectory(rootId, true);
+  const objects = await directory.getDirectoryHandle("objects", { create: true });
+  return Object.freeze({
+    write: (version: string, bytes: Uint8Array) => writeObject(objects, version, bytes),
+    read: (version: string) => readObject(objects, version),
+  });
 }
 
 export async function removeInstallationObjects(rootId: string): Promise<void> {

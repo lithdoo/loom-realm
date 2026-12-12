@@ -633,3 +633,41 @@ test("the same source fixture matches Desktop packager bytes on the PWA Content 
     await rm(parent, { recursive: true, force: true });
   }
 });
+
+
+test("another tab's startup GC waits for an active installation to publish", async () => {
+  const product = await openProduct();
+  try {
+    const {page, context} = product;
+    await page.evaluate(() => {
+      const original = FileSystemDirectoryHandle.prototype.getFileHandle;
+      let first = true;
+      FileSystemDirectoryHandle.prototype.getFileHandle = async function(...args) {
+        if (first && args[1]?.create) {
+          first = false;
+          window.installPaused = true;
+          await new Promise(resolve => { window.releaseInstall = resolve; });
+        }
+        return original.apply(this, args);
+      };
+      window.installResult = null;
+      window.__loomrealmPwaQualification.reinstall().then(
+        value => { window.installResult = {ok: true, ...value}; },
+        error => { window.installResult = {ok: false, message: String(error)}; });
+    });
+    await page.waitForFunction(() => window.installPaused === true);
+    const other = await context.newPage();
+    await other.goto(page.url(), {waitUntil: 'domcontentloaded'});
+    await page.waitForFunction(async () => {
+      const locks = await navigator.locks.query();
+      return locks.pending.some(lock => lock.name === 'loomrealm-pwa-installations-v1:maintenance' && lock.mode === 'exclusive');
+    });
+    assert.equal(await other.evaluate(() => document.documentElement.dataset.loomrealmProduct), 'starting');
+    await page.evaluate(() => window.releaseInstall());
+    await page.waitForFunction(() => window.installResult !== null);
+    const installed = await page.evaluate(() => window.installResult);
+    assert.equal(installed.ok, true, installed.message);
+    await other.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === 'ready');
+    assert.equal(await other.evaluate(async id => (await fetch(`/_lr/v1/games/${id}/manifest`)).status, installed.installationId), 200);
+  } finally { await product.close(); }
+});
