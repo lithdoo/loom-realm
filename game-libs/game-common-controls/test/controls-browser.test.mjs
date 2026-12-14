@@ -42,6 +42,10 @@ function controls(events, owner = "controls") {
   return events.filter((event) => event.owner === owner);
 }
 
+const swapsKey = "loomrealm:game-controls:button-swaps:v1";
+const fullscreen = (page) => page.getByRole("switch", { name: "全屏" });
+const shoulders = (page) => page.getByRole("switch", { name: "肩键与扳机互换" });
+const faces = (page) => page.getByRole("switch", { name: "面键互换" });
 const fullscreenOverlay = "dialog[data-game-controls-fullscreen-overlay]";
 
 async function openFullscreenOverlay(page) {
@@ -226,7 +230,10 @@ test("overlay is a viewport modal dialog, closes explicitly, and unmount removes
     const add = document.addEventListener.bind(document);
     const remove = document.removeEventListener.bind(document);
     document.addEventListener = (type, listener, options) => {
-      if (type === "fullscreenchange" || type === "fullscreenerror") overlayProbe.fullscreenListeners.add(listener);
+      if (type === "fullscreenchange" || type === "fullscreenerror") {
+        overlayProbe.fullscreenListeners.add(listener);
+        options?.signal?.addEventListener("abort", () => overlayProbe.fullscreenListeners.delete(listener));
+      }
       return add(type, listener, options);
     };
     document.removeEventListener = (type, listener, options) => {
@@ -250,16 +257,16 @@ test("overlay is a viewport modal dialog, closes explicitly, and unmount removes
       width: dialog.style.width,
       height: dialog.style.height,
       zIndex: dialog.style.zIndex,
-      buttons: [...dialog.querySelectorAll("button")].map((button) => button.textContent),
-      active: document.activeElement?.textContent,
+      buttons: [...dialog.querySelectorAll("[role=switch]")].map((button) => button.querySelector("strong").textContent),
+      active: document.activeElement?.querySelector("strong")?.textContent,
       showCalls: overlayProbe.show,
       listeners: overlayProbe.fullscreenListeners.size,
     };
   }, fullscreenOverlay);
   assert.deepEqual(modal, {
     tag: "DIALOG", open: true, role: "dialog", modal: "true", position: "fixed", inset: "0px",
-    width: "100vw", height: "100vh", zIndex: "2147483647", buttons: ["进入全屏", "退出全屏"],
-    active: "进入全屏", showCalls: 1, listeners: 2,
+    width: "100vw", height: "100vh", zIndex: "2147483647", buttons: ["全屏", "肩键与扳机互换", "面键互换"],
+    active: "全屏", showCalls: 1, listeners: 2,
   });
   await page.locator(fullscreenOverlay).click({ position: { x: 4, y: 4 } });
   assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 0);
@@ -326,7 +333,7 @@ test("real button click handlers call fullscreen APIs synchronously and reorder 
   await mount(page);
   await page.locator("#surface").focus();
   await openFullscreenOverlay(page);
-  await page.getByRole("button", { name: "进入全屏" }).click();
+  await fullscreen(page).click();
   let state = await page.evaluate((selector) => {
     const dialog = document.querySelector(selector);
     return {
@@ -334,18 +341,17 @@ test("real button click handlers call fullscreen APIs synchronously and reorder 
       order: [...dialogOrder],
       calls: fullscreenMock.enterCalls,
       insideClick: fullscreenMock.enterInsideClick,
-      enterDisabled: dialog.querySelector("button:nth-of-type(1)").disabled,
-      exitDisabled: dialog.querySelector("button:nth-of-type(2)").disabled,
-      active: document.activeElement?.textContent,
+      checked: dialog.querySelector("button").getAttribute("aria-checked"),
+      active: document.activeElement === dialog.querySelector("button"),
       status: dialog.querySelector('[role="status"]').textContent,
     };
   }, fullscreenOverlay);
   assert.deepEqual(state, {
     open: true, order: ["show", "close", "show"], calls: 1, insideClick: [true],
-    enterDisabled: true, exitDisabled: false, active: "退出全屏", status: "当前处于全屏状态。",
+    checked: "true", active: true, status: "当前为全屏模式",
   });
 
-  await page.getByRole("button", { name: "退出全屏" }).click();
+  await fullscreen(page).click();
   state = await page.evaluate((selector) => {
     const dialog = document.querySelector(selector);
     return {
@@ -353,15 +359,14 @@ test("real button click handlers call fullscreen APIs synchronously and reorder 
       order: [...dialogOrder],
       calls: fullscreenMock.exitCalls,
       insideClick: fullscreenMock.exitInsideClick,
-      enterDisabled: dialog.querySelector("button:nth-of-type(1)").disabled,
-      exitDisabled: dialog.querySelector("button:nth-of-type(2)").disabled,
-      active: document.activeElement?.textContent,
+      checked: dialog.querySelector("button").getAttribute("aria-checked"),
+      active: document.activeElement === dialog.querySelector("button"),
       status: dialog.querySelector('[role="status"]').textContent,
     };
   }, fullscreenOverlay);
   assert.deepEqual(state, {
     open: true, order: ["show", "close", "show", "close", "show"], calls: 1, insideClick: [true],
-    enterDisabled: false, exitDisabled: true, active: "进入全屏", status: "当前未处于全屏状态。",
+    checked: "false", active: true, status: "当前为窗口模式",
   });
   await page.waitForTimeout(100);
   assert.deepEqual(await page.evaluate(() => dialogOrder), ["show", "close", "show", "close", "show"]);
@@ -391,29 +396,29 @@ test("browser fullscreen exit, fullscreenerror, unsupported API, and rejected pr
   await mount(page);
   await page.locator("#surface").focus();
   await openFullscreenOverlay(page);
-  await page.getByRole("button", { name: "进入全屏" }).click();
-  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes("enter denied"), fullscreenOverlay);
-  assert.match(await page.locator(`${fullscreenOverlay} [role="status"]`).textContent(), /进入全屏失败.*enter denied/);
+  await fullscreen(page).click();
+  assert.equal(await fullscreen(page).isChecked(), false);
+  assert.match(await page.getByRole("status").textContent(), /进入全屏失败/);
   assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 1);
 
   await page.evaluate(() => { fullscreenMock.mode = "success"; });
-  await page.getByRole("button", { name: "进入全屏" }).click();
+  await fullscreen(page).click();
   await page.evaluate(() => {
     fullscreenMock.element = null;
     document.dispatchEvent(new Event("fullscreenchange"));
   });
-  assert.equal(await page.getByRole("button", { name: "进入全屏" }).isEnabled(), true);
-  assert.equal(await page.getByRole("button", { name: "退出全屏" }).isDisabled(), true);
+  assert.equal(await fullscreen(page).isEnabled(), true);
+  assert.equal(await fullscreen(page).isChecked(), false);
   assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 1);
   await page.evaluate(() => document.dispatchEvent(new Event("fullscreenerror")));
   assert.equal(await page.locator(`${fullscreenOverlay} [role="status"]`).textContent(), "浏览器未能完成全屏操作。");
 
   await page.evaluate(() => { fullscreenMock.mode = "success"; });
-  await page.getByRole("button", { name: "进入全屏" }).click();
+  await fullscreen(page).click();
   await page.evaluate(() => { fullscreenMock.mode = "reject-exit"; });
-  await page.getByRole("button", { name: "退出全屏" }).click();
-  await page.waitForFunction((selector) => document.querySelector(selector)?.textContent.includes("exit denied"), fullscreenOverlay);
-  assert.match(await page.locator(`${fullscreenOverlay} [role="status"]`).textContent(), /退出全屏失败.*exit denied/);
+  await fullscreen(page).click();
+  assert.equal(await fullscreen(page).isChecked(), true);
+  assert.match(await page.getByRole("status").textContent(), /退出全屏失败/);
   assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 1);
 
   const unsupported = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
@@ -421,9 +426,23 @@ test("browser fullscreen exit, fullscreenerror, unsupported API, and rejected pr
   await mount(unsupported);
   await unsupported.locator("#surface").focus();
   await openFullscreenOverlay(unsupported);
-  assert.equal(await unsupported.getByRole("button", { name: "进入全屏" }).isDisabled(), true);
-  assert.equal(await unsupported.getByRole("button", { name: "退出全屏" }).isDisabled(), true);
-  assert.equal(await unsupported.locator(`${fullscreenOverlay} [role="status"]`).textContent(), "此浏览器不支持全屏功能。");
+  assert.equal(await fullscreen(unsupported).isDisabled(), true);
+  assert.equal(await shoulders(unsupported).evaluate((button) => document.activeElement === button), true);
+  assert.equal(await unsupported.getByRole("status").textContent(), "当前环境无法进入全屏");
+  await faces(unsupported).click();
+  assert.equal(await faces(unsupported).isChecked(), true);
+  await unsupported.evaluate(() => {
+    Object.defineProperty(document, "exitFullscreen", { value: async () => {
+      fullscreenMock.element = null;
+      document.dispatchEvent(new Event("fullscreenchange"));
+    } });
+    fullscreenMock.element = document.documentElement;
+    document.dispatchEvent(new Event("fullscreenchange"));
+  });
+  assert.equal(await faces(unsupported).evaluate((button) => document.activeElement === button), true);
+  assert.equal(await fullscreen(unsupported).isChecked(), true);
+  await fullscreen(unsupported).click();
+  assert.equal(await fullscreen(unsupported).isChecked(), false);
 });
 
 test("controls element publishes top-frame keyboard edges and prevents mapped defaults", async (t) => {
@@ -940,4 +959,199 @@ test("refresh, disconnect, duplicate claim, and raw keyboard stay independent", 
     ["keyboard", true, "keyboard.event"],
     ["reclaimed", "top-frame", "controls.event"],
   ]);
+});
+
+async function storagePage(t) {
+  const page = await openPage(t);
+  await page.route("http://localhost/controls", (route) => route.fulfill({
+    contentType: "text/html", body: "<!doctype html><body><div id='surface' tabindex='0'></div></body>",
+  }));
+  await page.goto("http://localhost/controls");
+  await page.addScriptTag({ path: browserBundle });
+  return page;
+}
+
+test("compact settings keep all switches reachable on resize without hiding errors or losing focus", async (t) => {
+  const page = await storagePage(t);
+  await installFullscreenMock(page, "reject-enter");
+  await mount(page);
+  await openFullscreenOverlay(page);
+  const panel = page.locator("dialog section");
+  const heading = panel.locator("h2");
+  const storageStatus = panel.locator("footer [aria-live]");
+  const normalHeight = (await panel.boundingBox()).height;
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  for (const [width, height] of [[650, 310], [320, 240], [320, 180], [620, 150]]) {
+    await page.setViewportSize({ width, height });
+    const metrics = await panel.evaluate((element) => ({
+      fits: element.scrollHeight <= element.clientHeight && element.scrollWidth <= element.clientWidth,
+      height: element.offsetHeight,
+      rows: new Set([...element.querySelectorAll("button")].map((button) => button.offsetTop)).size,
+      targets: [...element.querySelectorAll("button")].filter((button) => button.offsetHeight >= 48).length,
+    }));
+    assert.equal(metrics.fits, true, `panel overflows at ${width}x${height}`);
+    assert.ok(metrics.height < normalHeight && metrics.height < height);
+    assert.equal(metrics.rows, height === 150 ? 1 : 3);
+    assert.equal(metrics.targets, 3);
+    assert.equal(await heading.isVisible(), height > 220);
+    assert.equal(await storageStatus.isVisible(), false);
+    assert.equal(await shoulders(page).evaluate((button) => button === document.activeElement), true);
+    assert.equal(await shoulders(page).isChecked(), true);
+  }
+  await fullscreen(page).click();
+  assert.equal(await page.getByRole("status").isVisible(), true);
+  assert.match(await page.getByRole("status").textContent(), /进入全屏失败/);
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error("quota"); }; });
+  await faces(page).click();
+  assert.equal(await storageStatus.isVisible(), true);
+  assert.match(await storageStatus.textContent(), /未能保存/);
+  await page.setViewportSize({ width: 880, height: 580 });
+  assert.equal(await heading.isVisible(), true);
+  assert.equal(await faces(page).isChecked(), true);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog", { state: "hidden" });
+});
+
+test("swaps survive reload, apply to the first gamepad baseline, keyboard repeats and custom input", async (t) => {
+  const page = await storagePage(t);
+  await installFullscreenMock(page);
+  await mount(page);
+  await openFullscreenOverlay(page);
+  await fullscreen(page).click();
+  assert.equal(await page.evaluate(() => localStorage.length), 0);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  assert.equal(await shoulders(page).isChecked(), true);
+  assert.equal(await faces(page).isChecked(), false);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  assert.equal(await faces(page).isChecked(), true);
+  assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), swapsKey),
+    { swapShoulders: true, swapFaceButtons: true });
+
+  await page.reload();
+  await page.addScriptTag({ path: browserBundle });
+  await page.evaluate(() => {
+    globalThis.pad = {
+      index: 0, connected: true, mapping: "standard",
+      buttons: Array.from({ length: 17 }, (_, i) => ({ value: [0, 6].includes(i) ? 1 : 0 })),
+    };
+    Object.defineProperty(navigator, "getGamepads", { value: () => [pad] });
+  });
+  await mount(page);
+  assert.deepEqual(await page.evaluate(() => deviceEvents.map((event) => event.data)),
+    [{ down: ["east", "leftBumper"] }]);
+  await page.keyboard.down("KeyZ");
+  await sendCustom(page, ["south"]);
+  await page.evaluate(() => { pad.buttons[0].value = 0; });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  await page.keyboard.up("KeyZ");
+  assert.deepEqual(await page.evaluate(() => deviceEvents.filter((e) => e.name === "input.event")), []);
+  await sendCustom(page, []);
+  assert.deepEqual(await page.evaluate(() => deviceEvents.at(-1).data), { action: "up", button: "east", repeat: false });
+  await page.keyboard.down("KeyQ");
+  await page.keyboard.down("KeyQ");
+  assert.deepEqual(await page.evaluate(() => deviceEvents.slice(-3).map((event) => event.data)), [
+    { down: ["leftBumper", "leftTrigger"] },
+    { action: "down", button: "leftTrigger", repeat: false },
+    { action: "down", button: "leftTrigger", repeat: true },
+  ]);
+  await page.keyboard.up("KeyQ");
+  await openFullscreenOverlay(page);
+  assert.equal(await shoulders(page).isChecked(), true);
+  assert.equal(await faces(page).isChecked(), true);
+  assert.equal(await fullscreen(page).isChecked(), false);
+});
+
+test("switching held controls refreshes the new snapshot without phantom edges or a second remap", async (t) => {
+  const page = await storagePage(t);
+  await mount(page);
+  await openFullscreenOverlay(page);
+  await sendCustom(page, ["south", "rightTrigger"]);
+  await page.evaluate(() => { deviceEvents.length = 0; });
+  await faces(page).click();
+  await shoulders(page).click();
+  await page.waitForFunction(() => deviceEvents.length >= 3);
+  assert.deepEqual(await page.evaluate(() => deviceEvents.slice(0, 3).map((event) => event.data)), [
+    { down: ["east", "rightTrigger"] }, { down: ["east", "rightBumper"] }, { down: ["east", "rightBumper"] },
+  ]);
+  await sendCustom(page, []);
+  assert.deepEqual(await page.evaluate(() => deviceEvents.slice(-3).map((event) => event.data)), [
+    { down: [] }, { action: "up", button: "east", repeat: false },
+    { action: "up", button: "rightBumper", repeat: false },
+  ]);
+  await sendCustom(page, ["south", "east"]);
+  await page.evaluate(() => { deviceEvents.length = 0; });
+  await faces(page).click();
+  assert.equal(await page.evaluate(() => deviceEvents.length), 0);
+  assert.equal(await shoulders(page).isChecked(), true);
+  assert.equal(await faces(page).isChecked(), false);
+});
+
+test("invalid records and failed writes preserve usable switches and retry the complete record", async (t) => {
+  const page = await storagePage(t);
+  await page.evaluate((key) => localStorage.setItem(key, "{bad"), swapsKey);
+  await mount(page);
+  await sendCustom(page, ["south"]);
+  assert.equal(await page.evaluate(() => deviceEvents.at(-1).data.button), "south");
+  await page.evaluate((key) => {
+    document.querySelector("game-controls-input").remove();
+    localStorage.setItem(key, JSON.stringify({ swapFaceButtons: true, swapShoulders: "false" }));
+    globalThis.originalSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new Error("quota"); };
+  }, swapsKey);
+  await mount(page);
+  await openFullscreenOverlay(page);
+  assert.equal(await shoulders(page).isChecked(), false);
+  assert.equal(await faces(page).isChecked(), true);
+  await shoulders(page).click();
+  await sendCustom(page, ["leftBumper"]);
+  assert.equal(await page.evaluate(() => deviceEvents.at(-1).data.button), "leftTrigger");
+  assert.match(await page.locator("dialog footer").textContent(), /未能保存/);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog", { state: "hidden" });
+  await openFullscreenOverlay(page);
+  assert.equal(await shoulders(page).isChecked(), true);
+  await page.evaluate(() => { Storage.prototype.setItem = originalSet; });
+  await faces(page).click();
+  assert.doesNotMatch(await page.locator("dialog footer").textContent(), /未能保存/);
+  assert.deepEqual(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), swapsKey),
+    { swapShoulders: true, swapFaceButtons: false });
+});
+
+test("pending fullscreen is never optimistic, other switches stay usable and closed dialogs stay closed", async (t) => {
+  const page = await storagePage(t);
+  await installFullscreenMock(page);
+  await page.evaluate(() => {
+    globalThis.calls = 0;
+    Object.defineProperty(document.documentElement, "requestFullscreen", { configurable: true, value() {
+      calls++;
+      return new Promise((resolve) => { globalThis.finish = resolve; });
+    } });
+  });
+  await mount(page);
+  await openFullscreenOverlay(page);
+  await fullscreen(page).click();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => calls), 1);
+  assert.equal(await fullscreen(page).isChecked(), false);
+  await faces(page).click();
+  assert.equal(await faces(page).isChecked(), true);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("dialog", { state: "hidden" });
+  await page.evaluate(() => { finish(); });
+  await page.evaluate(() => {
+    fullscreenMock.element = document.body;
+    document.dispatchEvent(new Event("fullscreenchange"));
+  });
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await openFullscreenOverlay(page);
+  assert.equal(await fullscreen(page).isChecked(), true);
+  await fullscreen(page).click();
+  await page.evaluate(() => Object.defineProperty(document.documentElement, "requestFullscreen",
+    { value() { throw new Error("blocked"); } }));
+  await fullscreen(page).click();
+  assert.match(await page.getByRole("status").textContent(), /进入全屏失败/);
+  assert.equal(await fullscreen(page).isChecked(), false);
 });

@@ -1,6 +1,6 @@
 # game-controls-input 全屏控制遮罩层提案
 
-> 状态：**Proposed / Design / Not Implemented**
+> 状态：**历史提案，已由[控制设置面板](./game-controls-input-settings.md)替代**。当前面板有一个全屏开关和两个按键互换开关。下文保留旧版双按钮方案的设计背景。
 > 位置：`game-libs/game-common-controls/game-controls-input-fullscreen-overlay.md`
 > 所属包：`@loomrealm-game/common-controls`
 > 关联实现：[统一操控输入 Web Component](./game-controls-input.md)、[Game Common Controls Input v1](../../doc/15-contracts/game-common-controls-input-v1.md)

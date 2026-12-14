@@ -9,6 +9,8 @@ import {
   createControlsMachine, gamepadControlPressed,
 } from "../dist/controls-machine.js";
 
+import { remapPublication } from "../dist/controls-remap.js";
+
 const KEYBOARD = [
   ["ArrowUp", "up"], ["ArrowDown", "down"], ["ArrowLeft", "left"], ["ArrowRight", "right"],
   ["KeyZ", "south"], ["KeyX", "east"], ["KeyC", "west"], ["KeyV", "north"],
@@ -270,4 +272,29 @@ test("Custom-empty keeps the established Keyboard and Gamepad publication sequen
     { state: ["up", "south"], events: [["down", "south", false]] },
     { state: ["up"], events: [] },
   ]);
+});
+
+test("the four layouts are involutions on all 14 buttons and maintain canonical publication order", () => {
+  const shoulders = { leftBumper: "leftTrigger", rightBumper: "rightTrigger", leftTrigger: "leftBumper", rightTrigger: "rightBumper" };
+  const face = { south: "east", east: "south", north: "west", west: "north" };
+  for (const swapShoulders of [false, true]) {
+    for (const swapFaceButtons of [false, true]) {
+      const swaps = { swapShoulders, swapFaceButtons };
+      const machine = ready();
+      for (const button of CONTROLS_BUTTONS_V1) {
+        const expected = (swapShoulders && shoulders[button]) || (swapFaceButtons && face[button]) || button;
+        const raw = machine.keydown(button, false);
+        const mapped = remapPublication(raw, swaps);
+        assert.deepEqual(names(mapped), { state: [expected], events: [["down", expected, false]] });
+        assert.deepEqual(remapPublication(mapped, swaps), raw);
+        assert.deepEqual(names(remapPublication(machine.keydown(button, true), swaps)),
+          { state: null, events: [["down", expected, true]] });
+        assert.deepEqual(names(remapPublication(machine.keyup(button), swaps)),
+          { state: [], events: [["up", expected, false]] });
+      }
+      const all = remapPublication(machine.applyCustomState(CONTROLS_BUTTONS_V1), swaps);
+      assert.deepEqual(all.state.down, CONTROLS_BUTTONS_V1);
+      assert.deepEqual(all.events.map((event) => event.button), CONTROLS_BUTTONS_V1);
+    }
+  }
 });
