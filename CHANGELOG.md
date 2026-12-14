@@ -6,7 +6,7 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
-## 0.1.0-beta.2 - 2026-12-14
+## 0.1.0-beta.2 - 2026-12-15
 
 - WebProjector now skips unchanged immutable Render Store branches during attribute and data updates. Structural, ordering, authority and generation changes retain full reconciliation, as do unrecognized root arrays. Public entry points and event and data protocols are unchanged.
 - The projector snapshots domain metadata and invalidates its cached baseline on reentrant delivery. Custom elements should leave managed attributes and light DOM to the projector. Updating another branch may leave out-of-band edits untouched.
