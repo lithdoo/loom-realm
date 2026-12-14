@@ -6,6 +6,14 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.2 - 2026-12-14
+
+- WebProjector now skips unchanged immutable Render Store branches during attribute and data updates. Structural, ordering, authority and generation changes retain full reconciliation, as do unrecognized root arrays. Public entry points and event and data protocols are unchanged.
+- The projector snapshots domain metadata and invalidates its cached baseline on reentrant delivery. Custom elements should leave managed attributes and light DOM to the projector. Updating another branch may leave out-of-band edits untouched.
+- Local simulated DOM comparisons measured less projection work for sparse updates. These measurements cover projection only and do not predict game frame rates.
+- The PWA coordinates installation and cleanup across same-origin clients, shares installation limits with bundle validation, and reuses installation-local directory handles.
+- Holding Select opens responsive controls for fullscreen and persistent shoulder/trigger and face button swaps.
+
 ## 0.1.0-beta.1 - 2026-12-11
 
 - Fixed persistent Renderer data comparison overhead after structural patches by converging equal data references without redelivering unchanged data.
