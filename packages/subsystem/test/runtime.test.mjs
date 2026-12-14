@@ -222,7 +222,13 @@ test("SubsystemScope.events is Runtime-scoped, Frame-independent, and terminal w
   await session.main.frame.suspend({ frameId: "root", activationId: "a1" });
   assert.equal(scopeEvents, client);
   await scopeEvents.publish("runtime", "before-terminal", null);
-  await waitFor(() => seen.length === 1, "Session Event delivery");
+  // The in-memory subscription schedules its drain with setTimeout(0).
+  // On Windows a loop of setImmediate callbacks can finish before that timer.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(seen.length, 1, "Session Event delivery");
+  assert.deepEqual(seen[0], {
+    channel: "runtime", type: "before-terminal", payload: null, source: { subsystemKey: "demo" },
+  });
   await shutdown(session);
   await assert.rejects(scopeEvents.publish("runtime", "after-terminal", null), { code: "TERMINAL" });
   hub.terminate();
