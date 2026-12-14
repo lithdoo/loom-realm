@@ -1,3 +1,4 @@
+import { isCommittedRootList } from "./render-store.js";
 import type { RenderEventV1, RenderNodeV1 } from "@loomrealm/data";
 import type { JsonValue } from "@loomrealm/wire";
 import {
@@ -8,6 +9,7 @@ import type { RendererResourceClient } from "./resource-client.js";
 import type {
   DeepReadonly,
   PresentationDomainView,
+  PresentationSubsystemView,
   RendererPresentationEffect,
   RendererPresentationNodeEvent,
   RendererPresentationRenderEvent,
@@ -149,10 +151,30 @@ function authorityKey(sessionId: string, subsystemKey: string, generation: numbe
   return JSON.stringify([sessionId, subsystemKey, generation]);
 }
 
+// Store roots are immutable, but a presentation adapter can reuse or mutate
+// the surrounding records. Retain only the scalar metadata and trusted roots.
+function projectionSnapshot(view: RendererPresentationView): RendererPresentationView | null {
+  const { sessionId, subsystems } = view;
+  const snapshot: PresentationSubsystemView[] = [];
+  for (const { subsystemKey, generation, eligible, domains } of subsystems) {
+    const copies: PresentationDomainView[] = [];
+    if (eligible) {
+      for (const { domainId, zIndex, roots } of domains) {
+        if (!isCommittedRootList(roots)) return null;
+        copies.push({ domainId, zIndex, roots });
+      }
+    }
+    snapshot.push({ subsystemKey, generation, eligible, domains: copies });
+  }
+  return { sessionId, subsystems: snapshot };
+}
+
 export class WebProjector implements RendererPresentationEffect {
   private readonly live = new Map<string, LiveElement>();
   private readonly resources: PresentationResourceClient;
   private presentationEmitNodeEvent: ((event: RendererPresentationNodeEvent) => void) | null = null;
+  #projected: RendererPresentationView | null = null;
+  #projecting = false;
   private failed = false;
   private ended = false;
   private readonly lifetime = new AbortController();
@@ -170,11 +192,23 @@ export class WebProjector implements RendererPresentationEffect {
     this.presentationEmitNodeEvent = emitNodeEvent ?? null;
     if (this.failed) return;
     const view = source.read();
+    const previous = this.#projected;
+    this.#projected = null;
     if (view === null) return;
+    const nested = this.#projecting;
+    this.#projecting = true;
     try {
-      this.reconcile(view);
+      // A nested call clears the pending snapshot. Neither pass can then
+      // assume that its own view describes the final DOM.
+      const snapshot = nested ? null : projectionSnapshot(view);
+      this.#projected = snapshot;
+      if (!previous || !snapshot || !this.#applyUpdates(previous, snapshot)) this.reconcile(snapshot ?? view);
     } catch (cause) {
+      this.#projected = null;
       this.options.reportFailure?.(cause);
+    } finally {
+      this.#projecting = nested;
+      if (this.failed || this.ended) this.#projected = null;
     }
   }
 
@@ -208,6 +242,7 @@ export class WebProjector implements RendererPresentationEffect {
     this.presentationEmitNodeEvent = null;
     if (this.ended) return;
     this.ended = true;
+    this.#projected = null;
     this.lifetime.abort();
     for (const record of this.live.values()) record.element.remove();
     this.live.clear();
@@ -339,27 +374,69 @@ export class WebProjector implements RendererPresentationEffect {
 
     for (const candidate of desired.values()) {
       const record = this.live.get(candidate.identity) as LiveElement;
-      const nextNames = new Set(Object.keys(candidate.node.attrs));
-      for (const name of record.managedAttributes) if (!nextNames.has(name)) record.element.removeAttribute(name);
-      for (const [name, value] of Object.entries(candidate.node.attrs)) {
-        const text = String(value);
-        if (record.element.getAttribute(name) !== text) record.element.setAttribute(name, text);
+      this.#deliver(record, candidate.node);
+    }
+  }
+
+  // Store snapshots copy only paths to updated nodes. Check the entire changed
+  // frontier before any DOM write so a later structural change can fall back
+  // without partially delivering the patch. Keep child-before-parent order.
+  #applyUpdates(previous: RendererPresentationView, view: RendererPresentationView): boolean {
+    if (previous.sessionId !== view.sessionId || previous.subsystems.length !== view.subsystems.length) return false;
+    const updates: [LiveElement, RenderNodeV1][] = [];
+    for (const [i, subsystem] of view.subsystems.entries()) {
+      const prior = previous.subsystems[i];
+      if (!prior || subsystem.subsystemKey !== prior.subsystemKey || subsystem.generation !== prior.generation ||
+          subsystem.eligible !== prior.eligible || subsystem.domains.length !== prior.domains.length) return false;
+      if (!subsystem.eligible) continue;
+      for (const [j, domain] of subsystem.domains.entries()) {
+        const old = prior.domains[j];
+        if (!old || domain.domainId !== old.domainId || domain.zIndex !== old.zIndex) return false;
+        if (domain.roots === old.roots) continue;
+        const visit = (before: readonly RenderNodeV1[], after: readonly RenderNodeV1[]): boolean => {
+          if (before === after) return true;
+          if (before.length !== after.length) return false;
+          for (let k = 0; k < after.length; k++) {
+            const a = before[k], b = after[k];
+            if (a === b) continue;
+            if (!a || !b || a.key !== b.key || a.tag !== b.tag || !visit(a.children, b.children)) return false;
+            if (a.attrs === b.attrs && a.data === b.data) continue;
+            const record = this.live.get(identity(view.sessionId, subsystem.subsystemKey, subsystem.generation, domain.domainId, b.key));
+            if (!record || record.tag !== b.tag) return false;
+            updates.push([record, b]);
+          }
+          return true;
+        };
+        if (!visit(old.roots, domain.roots)) return false;
       }
-      record.managedAttributes = nextNames;
-      if (!record.dataAttempted || !structurallyEqualJson(record.deliveredData, candidate.node.data)) {
-        record.dataAttempted = true;
-        record.deliveredData = candidate.node.data;
-        try {
-          const receiver = record.element as HTMLElement & { receiveRenderData?: (data: Readonly<Record<string, unknown>>) => void };
-          receiver.receiveRenderData?.(candidate.node.data);
-        } catch (cause) {
-          this.options.reportFailure?.(cause);
-        }
-      } else if (record.deliveredData !== candidate.node.data) {
-        // Converge on the current immutable snapshot so later attrs-only updates
-        // regain the reference fast path without notifying the receiver again.
-        record.deliveredData = candidate.node.data;
+    }
+    // An explicit re-evaluation without a new snapshot still repairs the DOM.
+    if (!updates.length) return false;
+    for (const [record, node] of updates) this.#deliver(record, node);
+    return true;
+  }
+
+  #deliver(record: LiveElement, node: RenderNodeV1): void {
+    const nextNames = new Set(Object.keys(node.attrs));
+    for (const name of record.managedAttributes) if (!nextNames.has(name)) record.element.removeAttribute(name);
+    for (const [name, value] of Object.entries(node.attrs)) {
+      const text = String(value);
+      if (record.element.getAttribute(name) !== text) record.element.setAttribute(name, text);
+    }
+    record.managedAttributes = nextNames;
+    if (!record.dataAttempted || !structurallyEqualJson(record.deliveredData, node.data)) {
+      record.dataAttempted = true;
+      record.deliveredData = node.data;
+      try {
+        const receiver = record.element as HTMLElement & { receiveRenderData?: (data: Readonly<Record<string, unknown>>) => void };
+        receiver.receiveRenderData?.(node.data);
+      } catch (cause) {
+        this.options.reportFailure?.(cause);
       }
+    } else if (record.deliveredData !== node.data) {
+      // Converge on the current immutable snapshot so later attrs-only updates
+      // regain the reference fast path without notifying the receiver again.
+      record.deliveredData = node.data;
     }
   }
 

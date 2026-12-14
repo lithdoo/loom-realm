@@ -453,3 +453,114 @@ test("throwing data receivers retain attempted-once semantics while references c
   assert.equal(h.projector.structuralFailed(), false);
   assert.ok(h.failures.every(e => e.message === "data receiver failed"));
 });
+
+test("immutable updates skip unrelated DOM branches and preserve nested and skipped patches", t => {
+  const h = storeProjectorHarness(t);
+  h.patch([{ op: "move", key: "B", parentKey: "A", beforeKey: null }]);
+  // Give the unrelated branch a managed attribute so a full traversal would read it.
+  h.patch([{ op: "update", key: "A", attrs: { set: { fixed: "1" } } }], "other");
+  h.reevaluate();
+  const [parent, other] = h.document.body.children;
+  const [child] = parent.children;
+  assert.equal(other.getAttribute("fixed"), "1");
+  const unrelated = t.mock.method(other, "getAttribute");
+  const placement = t.mock.method(parent, "insertBefore");
+  h.patch([{ op: "update", key: "B", attrs: { set: { phase: "2" } } }]);
+  h.patch([{ op: "update", key: "A", attrs: { set: { x: "42" } } }]);
+  h.reevaluate();
+  assert.equal(child.getAttribute("phase"), "2");
+  assert.equal(parent.getAttribute("x"), "42");
+  assert.equal(unrelated.mock.callCount(), 0);
+  assert.equal(placement.mock.callCount(), 0);
+  h.patch([{ op: "update", key: "B", attrs: { remove: ["phase"] } }]);
+  h.reevaluate();
+  assert.equal(child.getAttribute("phase"), null);
+  assert.deepEqual(h.failures, []);
+});
+
+test("a frozen array from a custom source does not guarantee immutable descendants", t => {
+  const document = fakeDocument();
+  const projector = new WebProjector({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+  });
+  t.after(() => projector.teardown());
+  const shared = { ...node("B"), attrs: { x: "before" } };
+  const project = value => projector.reevaluate({
+    read: () => view(Object.freeze([{ ...node("A"), attrs: { x: value } }, shared])),
+  }, () => {});
+  project("1");
+  const [a, b] = document.body.children;
+  shared.attrs.x = "after";
+  project("2");
+  assert.equal(a.getAttribute("x"), "2");
+  assert.equal(b.getAttribute("x"), "after");
+  assert.equal(document.body.children[1], b);
+});
+
+test("a custom source can reuse mutable domain records around immutable Store roots", t => {
+  const h = storeProjectorHarness(t);
+  const domains = h.store.readPresentationFacts().domains;
+  const wrapper = { ...domains[0] };
+  const project = () => h.projector.reevaluate({ read() {
+    const current = view([]);
+    current.subsystems[0].domains = [wrapper, h.store.readPresentationFacts().domains[1]];
+    return current;
+  } }, () => {});
+  project();
+  const [first, , other] = h.document.body.children;
+  h.patch([{ op: "update", key: "A", attrs: { set: { x: "new" } } }], "other");
+  wrapper.zIndex = 10;
+  // A fresh outer envelope must not hide mutations of a previously used domain.
+  project();
+  assert.ok(h.document.body.children[0] === other);
+  assert.ok(h.document.body.children[2] === first);
+  assert.equal(other.getAttribute("x"), "new");
+  assert.deepEqual(h.failures, []);
+});
+
+test("a reentrant projection must not cache the interrupted view as fully projected", t => {
+  const h = storeProjectorHarness(t);
+  const [first, second] = h.document.body.children;
+  h.patch([{ op: "update", key: "A", data: { set: { tick: 1 } } }]);
+  const outer = h.store.readPresentationFacts().domains;
+  const project = domains => {
+    const current = view([]);
+    current.subsystems[0].domains = domains;
+    h.projector.reevaluate({ read: () => current }, () => {});
+  };
+  first.receiveRenderData = () => {
+    h.patch([{ op: "update", key: "B", attrs: { set: { nested: "yes" } } }]);
+    h.reevaluate();
+  };
+  project(outer);
+  assert.equal(second.getAttribute("nested"), "yes");
+  h.patch([{ op: "update", key: "A", attrs: { set: { x: "new" } } }], "other");
+  project([outer[0], h.store.readPresentationFacts().domains[1]]);
+  assert.equal(second.getAttribute("nested"), null);
+  assert.deepEqual(h.failures, []);
+});
+
+test("subclass members cannot intercept projection or be overwritten by retained state", t => {
+  class Derived extends WebProjector {
+    projected = "owned by subclass";
+    deliver() { throw new Error("unexpected call to subclass deliver"); }
+    applyUpdates() { throw new Error("unexpected call to subclass applyUpdates"); }
+  }
+  const document = fakeDocument();
+  const failures = [];
+  const projector = new Derived({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+    reportFailure: error => failures.push(error),
+  });
+  t.after(() => projector.teardown());
+  for (const x of ["1", "2"]) {
+    projector.reevaluate({ read: () => view([{ ...node("A"), attrs: { x } }]) }, () => {});
+    assert.deepEqual(failures, []);
+    assert.equal(document.body.children[0].getAttribute("x"), x);
+    assert.equal(projector.projected, "owned by subclass");
+  }
+  projector.teardown();
+  assert.equal(projector.projected, "owned by subclass");
+});

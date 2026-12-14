@@ -157,6 +157,19 @@ function indexTree(roots: readonly MutableNode[]): TreeIndex {
   return { nodes, locations };
 }
 
+// A caller can freeze just the root array while retaining mutable descendants.
+// Track Store snapshots weakly so retired trees can be collected.
+const committedRoots = new WeakSet<readonly RenderNodeV1[]>();
+
+export function isCommittedRootList(roots: readonly RenderNodeV1[]): boolean {
+  return committedRoots.has(roots);
+}
+
+function sealRootList(roots: readonly RenderNodeV1[]): void {
+  Object.freeze(roots);
+  committedRoots.add(roots);
+}
+
 function freezeTree(roots: readonly MutableNode[]): void {
   const stack: Array<{ readonly node: MutableNode; readonly visited: boolean }> = [];
   for (let index = roots.length - 1; index >= 0; index -= 1) {
@@ -176,7 +189,7 @@ function freezeTree(roots: readonly MutableNode[]): void {
       stack.push({ node: entry.node.children[index]!, visited: false });
     }
   }
-  Object.freeze(roots);
+  sealRootList(roots);
 }
 
 function collectKeys(node: MutableNode): string[] {
@@ -600,7 +613,7 @@ export class RendererRenderStore {
       if (copiedChildren.has(key)) Object.freeze(node.children);
       Object.freeze(node);
     }
-    if (rootsCopied) Object.freeze(roots);
+    if (rootsCopied) sealRootList(roots);
     for (const [key, node] of clones) current.nodes.set(key, node);
     this.domains.set(current.domainId, {
       domainId: current.domainId,
