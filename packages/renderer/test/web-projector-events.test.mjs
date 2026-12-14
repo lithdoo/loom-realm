@@ -453,3 +453,24 @@ test("throwing data receivers retain attempted-once semantics while references c
   assert.equal(h.projector.structuralFailed(), false);
   assert.ok(h.failures.every(e => e.message === "data receiver failed"));
 });
+
+test("immutable updates skip unrelated DOM branches and preserve nested and skipped patches", t => {
+  const h = storeProjectorHarness(t);
+  h.patch([{ op: "move", key: "B", parentKey: "A", beforeKey: null }]);
+  h.reevaluate();
+  const [parent, other] = h.document.body.children;
+  const [child] = parent.children;
+  const unrelated = t.mock.method(other, "getAttribute");
+  const placement = t.mock.method(parent, "insertBefore");
+  h.patch([{ op: "update", key: "B", attrs: { set: { phase: "2" } } }]);
+  h.patch([{ op: "update", key: "A", attrs: { set: { x: "42" } } }]);
+  h.reevaluate();
+  assert.equal(child.getAttribute("phase"), "2");
+  assert.equal(parent.getAttribute("x"), "42");
+  assert.equal(unrelated.mock.callCount(), 0);
+  assert.equal(placement.mock.callCount(), 0);
+  h.patch([{ op: "update", key: "B", attrs: { remove: ["phase"] } }]);
+  h.reevaluate();
+  assert.equal(child.getAttribute("phase"), null);
+  assert.deepEqual(h.failures, []);
+});
