@@ -86,7 +86,13 @@ start select
 
 左右摇杆、摇杆按下和 Home 不在这套词汇里。摇杆推到尽头也不产生 `up` / `down` / `left` / `right`。方向只来自十字键，以及上表的键盘列。
 
-### 2.1 公开 ABI
+### 2.1 控制设置与输出换键
+
+长按 Select（键盘 Tab）800 ms 打开[控制设置](./game-controls-input-settings.md)。全屏开关跟随当前文档。另两项默认关闭，分别互换 LT ↔ LB、RT ↔ RB 和 N ↔ W、S ↔ E。两项独立且保存在同源 `localStorage`，启动时在首次采样前恢复。
+
+上表是固定的设备基础映射。键盘、手柄和[自定义快照](./game-controls-input-custom-source.md)先按基础按键合并，发布前统一应用互换并按规范顺序重排 State 和 Event。第 3 至 5 节的采集、按住和边缘判断均在互换前完成。按住期间切换设置只在对外集合改变时同步完整 State，不合成 Event。保活沿用最新已换键快照。方向键、Start、Select 及所有原始设备频道不受影响。
+
+### 2.2 公开 ABI
 
 实现必须在 `@loomrealm-game/common-controls` 根导出下面这些名字；这是 v1 的公开形状，不由实现者另起别名：
 
@@ -144,7 +150,7 @@ v1 是一名本地玩家。所有已连接的 standard 手柄先按按键做 OR�
 
 ## 4. 键盘捕获
 
-键盘只接受第 2 节那 14 个 `code`，并且必须是 `isTrusted` 的 `keydown` / `keyup`。一颗统一按键只对应一个键，表以外的键忽略。对应关系在 v1 写死，组件不读取属性或配置。
+键盘只接受第 2 节那 14 个 `code`，并且必须是 `isTrusted` 的 `keydown` / `keyup`。一颗统一按键只对应一个键，表以外的键忽略。基础对应关系固定，用户的换键设置只在发布前应用。
 
 键盘侧维护一个本地的 capture availability；它不是 Framework authority，也不进入线协议：
 
