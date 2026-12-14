@@ -115,6 +115,22 @@ test("close is synchronous/idempotent and preserves an already-running callback"
   assert.deepEqual(seen, ["a"]);
 });
 
+test("a subscriber with no drain opportunity accepts 64 pending events and overflows on the 65th", async () => {
+  const hub = createSessionEventHub();
+  const client = createSessionEventClient(createInMemorySessionEventBinding(hub, "source"));
+  const seen = [];
+  const subscription = await client.subscribe(["x"], event => seen.push(event.type));
+  // Deliveries start on a timer. Publishing from microtasks alone cannot drain the queue.
+  for (let index = 0; index < 64; index += 1) await client.publish("x", `q${index}`, null);
+  assert.deepEqual(seen, []);
+  await client.publish("x", "q64", null);
+  assert.deepEqual(await subscription.closed, { reason: "overflow" });
+  await turn();
+  assert.deepEqual(seen, []);
+  client.terminate();
+  hub.terminate();
+});
+
 test("count overflow terminals only the slow subscription and publish remains accepted", async () => {
   const hub = createSessionEventHub();
   const client = createSessionEventClient(createInMemorySessionEventBinding(hub, "source"));
@@ -125,9 +141,13 @@ test("count overflow terminals only the slow subscription and publish remains ac
   await client.subscribe(["x"], () => { healthy += 1; });
   await client.publish("x", "active", null);
   await turn();
-  for (let index = 0; index < 65; index += 1) {
+  // setImmediate can run 65 times before a single timer fires on Windows.
+  // Give the healthy listener one head start, then fill all 64 pending slots.
+  await client.publish("x", "q0", null);
+  await turn();
+  assert.equal(healthy, 2);
+  for (let index = 1; index < 65; index += 1) {
     await client.publish("x", `q${index}`, null);
-    await new Promise((resolve) => setImmediate(resolve));
   }
   assert.deepEqual(await slow.closed, { reason: "overflow" });
   release();
@@ -146,9 +166,14 @@ test("byte overflow is independent from count overflow and remains subscription-
   const payload = "x".repeat(256 * 1024 - 2);
   await client.publish("bytes", "active", payload);
   await turn();
-  for (let index = 0; index < 33; index += 1) {
+  // Each envelope adds bytes beyond its payload. Keep the healthy burst at
+  // 31 envelopes while the blocked listener still accumulates all 33.
+  await client.publish("bytes", "q0", payload);
+  await client.publish("bytes", "q1", payload);
+  await turn();
+  assert.equal(healthy, 3);
+  for (let index = 2; index < 33; index += 1) {
     await client.publish("bytes", `q${index}`, payload);
-    await new Promise((resolve) => setImmediate(resolve));
   }
   assert.deepEqual(await slow.closed, { reason: "overflow" });
   release();
