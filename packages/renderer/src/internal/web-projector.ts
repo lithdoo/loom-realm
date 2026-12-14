@@ -9,6 +9,7 @@ import type { RendererResourceClient } from "./resource-client.js";
 import type {
   DeepReadonly,
   PresentationDomainView,
+  PresentationSubsystemView,
   RendererPresentationEffect,
   RendererPresentationNodeEvent,
   RendererPresentationRenderEvent,
@@ -150,11 +151,30 @@ function authorityKey(sessionId: string, subsystemKey: string, generation: numbe
   return JSON.stringify([sessionId, subsystemKey, generation]);
 }
 
+// Store roots are immutable, but a presentation adapter can reuse or mutate
+// the surrounding records. Retain only the scalar metadata and trusted roots.
+function projectionSnapshot(view: RendererPresentationView): RendererPresentationView | null {
+  const { sessionId, subsystems } = view;
+  const snapshot: PresentationSubsystemView[] = [];
+  for (const { subsystemKey, generation, eligible, domains } of subsystems) {
+    const copies: PresentationDomainView[] = [];
+    if (eligible) {
+      for (const { domainId, zIndex, roots } of domains) {
+        if (!isCommittedRootList(roots)) return null;
+        copies.push({ domainId, zIndex, roots });
+      }
+    }
+    snapshot.push({ subsystemKey, generation, eligible, domains: copies });
+  }
+  return { sessionId, subsystems: snapshot };
+}
+
 export class WebProjector implements RendererPresentationEffect {
   private readonly live = new Map<string, LiveElement>();
   private readonly resources: PresentationResourceClient;
   private presentationEmitNodeEvent: ((event: RendererPresentationNodeEvent) => void) | null = null;
   #projected: RendererPresentationView | null = null;
+  #projecting = false;
   private failed = false;
   private ended = false;
   private readonly lifetime = new AbortController();
@@ -175,11 +195,20 @@ export class WebProjector implements RendererPresentationEffect {
     const previous = this.#projected;
     this.#projected = null;
     if (view === null) return;
+    const nested = this.#projecting;
+    this.#projecting = true;
     try {
-      if (!previous || !this.#applyUpdates(previous, view)) this.reconcile(view);
-      if (!this.failed && !this.ended) this.#projected = view;
+      // A nested call clears the pending snapshot. Neither pass can then
+      // assume that its own view describes the final DOM.
+      const snapshot = nested ? null : projectionSnapshot(view);
+      this.#projected = snapshot;
+      if (!previous || !snapshot || !this.#applyUpdates(previous, snapshot)) this.reconcile(snapshot ?? view);
     } catch (cause) {
+      this.#projected = null;
       this.options.reportFailure?.(cause);
+    } finally {
+      this.#projecting = nested;
+      if (this.failed || this.ended) this.#projected = null;
     }
   }
 
@@ -362,8 +391,7 @@ export class WebProjector implements RendererPresentationEffect {
       if (!subsystem.eligible) continue;
       for (const [j, domain] of subsystem.domains.entries()) {
         const old = prior.domains[j];
-        if (!old || domain.domainId !== old.domainId || domain.zIndex !== old.zIndex ||
-            !isCommittedRootList(domain.roots) || !isCommittedRootList(old.roots)) return false;
+        if (!old || domain.domainId !== old.domainId || domain.zIndex !== old.zIndex) return false;
         if (domain.roots === old.roots) continue;
         const visit = (before: readonly RenderNodeV1[], after: readonly RenderNodeV1[]): boolean => {
           if (before === after) return true;
