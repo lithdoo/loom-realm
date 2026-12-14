@@ -1,3 +1,4 @@
+import { isCommittedRootList } from "./render-store.js";
 import type { RenderEventV1, RenderNodeV1 } from "@loomrealm/data";
 import type { JsonValue } from "@loomrealm/wire";
 import {
@@ -153,7 +154,7 @@ export class WebProjector implements RendererPresentationEffect {
   private readonly live = new Map<string, LiveElement>();
   private readonly resources: PresentationResourceClient;
   private presentationEmitNodeEvent: ((event: RendererPresentationNodeEvent) => void) | null = null;
-  private projected: RendererPresentationView | null = null;
+  #projected: RendererPresentationView | null = null;
   private failed = false;
   private ended = false;
   private readonly lifetime = new AbortController();
@@ -171,12 +172,12 @@ export class WebProjector implements RendererPresentationEffect {
     this.presentationEmitNodeEvent = emitNodeEvent ?? null;
     if (this.failed) return;
     const view = source.read();
-    const previous = this.projected;
-    this.projected = null;
+    const previous = this.#projected;
+    this.#projected = null;
     if (view === null) return;
     try {
-      if (!previous || !this.applyUpdates(previous, view)) this.reconcile(view);
-      if (!this.failed && !this.ended) this.projected = view;
+      if (!previous || !this.#applyUpdates(previous, view)) this.reconcile(view);
+      if (!this.failed && !this.ended) this.#projected = view;
     } catch (cause) {
       this.options.reportFailure?.(cause);
     }
@@ -212,7 +213,7 @@ export class WebProjector implements RendererPresentationEffect {
     this.presentationEmitNodeEvent = null;
     if (this.ended) return;
     this.ended = true;
-    this.projected = null;
+    this.#projected = null;
     this.lifetime.abort();
     for (const record of this.live.values()) record.element.remove();
     this.live.clear();
@@ -344,14 +345,14 @@ export class WebProjector implements RendererPresentationEffect {
 
     for (const candidate of desired.values()) {
       const record = this.live.get(candidate.identity) as LiveElement;
-      this.deliver(record, candidate.node);
+      this.#deliver(record, candidate.node);
     }
   }
 
   // Store snapshots copy only paths to updated nodes. Check the entire changed
   // frontier before any DOM write so a later structural change can fall back
   // without partially delivering the patch. Keep child-before-parent order.
-  private applyUpdates(previous: RendererPresentationView, view: RendererPresentationView): boolean {
+  #applyUpdates(previous: RendererPresentationView, view: RendererPresentationView): boolean {
     if (previous.sessionId !== view.sessionId || previous.subsystems.length !== view.subsystems.length) return false;
     const updates: [LiveElement, RenderNodeV1][] = [];
     for (const [i, subsystem] of view.subsystems.entries()) {
@@ -362,7 +363,7 @@ export class WebProjector implements RendererPresentationEffect {
       for (const [j, domain] of subsystem.domains.entries()) {
         const old = prior.domains[j];
         if (!old || domain.domainId !== old.domainId || domain.zIndex !== old.zIndex ||
-            !Object.isFrozen(domain.roots) || !Object.isFrozen(old.roots)) return false;
+            !isCommittedRootList(domain.roots) || !isCommittedRootList(old.roots)) return false;
         if (domain.roots === old.roots) continue;
         const visit = (before: readonly RenderNodeV1[], after: readonly RenderNodeV1[]): boolean => {
           if (before === after) return true;
@@ -383,11 +384,11 @@ export class WebProjector implements RendererPresentationEffect {
     }
     // An explicit re-evaluation without a new snapshot still repairs the DOM.
     if (!updates.length) return false;
-    for (const [record, node] of updates) this.deliver(record, node);
+    for (const [record, node] of updates) this.#deliver(record, node);
     return true;
   }
 
-  private deliver(record: LiveElement, node: RenderNodeV1): void {
+  #deliver(record: LiveElement, node: RenderNodeV1): void {
     const nextNames = new Set(Object.keys(node.attrs));
     for (const name of record.managedAttributes) if (!nextNames.has(name)) record.element.removeAttribute(name);
     for (const [name, value] of Object.entries(node.attrs)) {

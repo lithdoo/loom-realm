@@ -457,9 +457,12 @@ test("throwing data receivers retain attempted-once semantics while references c
 test("immutable updates skip unrelated DOM branches and preserve nested and skipped patches", t => {
   const h = storeProjectorHarness(t);
   h.patch([{ op: "move", key: "B", parentKey: "A", beforeKey: null }]);
+  // Give the unrelated branch a managed attribute so a full traversal would read it.
+  h.patch([{ op: "update", key: "A", attrs: { set: { fixed: "1" } } }], "other");
   h.reevaluate();
   const [parent, other] = h.document.body.children;
   const [child] = parent.children;
+  assert.equal(other.getAttribute("fixed"), "1");
   const unrelated = t.mock.method(other, "getAttribute");
   const placement = t.mock.method(parent, "insertBefore");
   h.patch([{ op: "update", key: "B", attrs: { set: { phase: "2" } } }]);
@@ -473,4 +476,48 @@ test("immutable updates skip unrelated DOM branches and preserve nested and skip
   h.reevaluate();
   assert.equal(child.getAttribute("phase"), null);
   assert.deepEqual(h.failures, []);
+});
+
+test("a frozen array from a custom source does not guarantee immutable descendants", t => {
+  const document = fakeDocument();
+  const projector = new WebProjector({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+  });
+  t.after(() => projector.teardown());
+  const shared = { ...node("B"), attrs: { x: "before" } };
+  const project = value => projector.reevaluate({
+    read: () => view(Object.freeze([{ ...node("A"), attrs: { x: value } }, shared])),
+  }, () => {});
+  project("1");
+  const [a, b] = document.body.children;
+  shared.attrs.x = "after";
+  project("2");
+  assert.equal(a.getAttribute("x"), "2");
+  assert.equal(b.getAttribute("x"), "after");
+  assert.equal(document.body.children[1], b);
+});
+
+test("subclass members cannot intercept projection or be overwritten by retained state", t => {
+  class Derived extends WebProjector {
+    projected = "owned by subclass";
+    deliver() { throw new Error("unexpected call to subclass deliver"); }
+    applyUpdates() { throw new Error("unexpected call to subclass applyUpdates"); }
+  }
+  const document = fakeDocument();
+  const failures = [];
+  const projector = new Derived({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+    reportFailure: error => failures.push(error),
+  });
+  t.after(() => projector.teardown());
+  for (const x of ["1", "2"]) {
+    projector.reevaluate({ read: () => view([{ ...node("A"), attrs: { x } }]) }, () => {});
+    assert.deepEqual(failures, []);
+    assert.equal(document.body.children[0].getAttribute("x"), x);
+    assert.equal(projector.projected, "owned by subclass");
+  }
+  projector.teardown();
+  assert.equal(projector.projected, "owned by subclass");
 });
