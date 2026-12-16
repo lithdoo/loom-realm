@@ -124,12 +124,29 @@ function collectDomain(
   subsystemKey: string,
   generation: number,
   domain: PresentationDomainView,
+  changes?: { previous: PresentationDomainView; removed: Set<string> },
 ): void {
-  let order = 0;
-  const visit = (node: RenderNodeV1, parentIdentity: string | null): string => {
-    const ownIdentity = identity(sessionId, subsystemKey, generation, domain.domainId, node.key);
-    const ownOrder = order++;
-    const childIdentities = node.children.map((child) => visit(child, ownIdentity));
+  const id = (key: string) => identity(sessionId, subsystemKey, generation, domain.domainId, key);
+  const visit = (node: RenderNodeV1, parentIdentity: string | null, order: number, old?: RenderNodeV1): string => {
+    const ownIdentity = id(node.key);
+    if (node === old) return ownIdentity;
+    const children = old?.children === node.children ? [] : node.children;
+    const prior = old && old.children !== node.children ? new Map(old.children.map(child => [child.key, child])) : undefined;
+    const childIdentities = children.map((child, index) => {
+      const match = prior?.get(child.key);
+      prior?.delete(child.key);
+      return visit(child, ownIdentity, index, match);
+    });
+    // A child absent here may be reparented elsewhere. Defer removal until
+    // all changed branches have contributed their desired identities.
+    if (prior?.size && changes) {
+      const stack = [...prior.values()];
+      while (stack.length) {
+        const removed = stack.pop()!;
+        changes.removed.add(id(removed.key));
+        for (const child of removed.children) stack.push(child);
+      }
+    }
     output.set(ownIdentity, {
       identity: ownIdentity,
       sessionId,
@@ -137,14 +154,14 @@ function collectDomain(
       generation,
       domainId: domain.domainId,
       zIndex: domain.zIndex,
-      order: ownOrder,
+      order,
       node,
       parentIdentity,
       childIdentities,
     });
     return ownIdentity;
   };
-  for (const root of domain.roots) visit(root, null);
+  domain.roots.forEach((root, index) => visit(root, null, index, changes?.previous.roots[index]));
 }
 
 function authorityKey(sessionId: string, subsystemKey: string, generation: number): string {
@@ -272,6 +289,10 @@ export class WebProjector implements RendererPresentationEffect {
       if (authorities.has(key) && !eligible.has(key)) retained.add(record.identity);
     }
 
+    this.#commit(desired, retained);
+  }
+
+  #commit(desired: Map<string, DesiredNode>, retained: Set<string>, removed?: Set<string>): void {
     for (const candidate of desired.values()) {
       const existing = this.live.get(candidate.identity);
       if (existing !== undefined && existing.tag !== candidate.node.tag) {
@@ -327,9 +348,9 @@ export class WebProjector implements RendererPresentationEffect {
       }
     }
 
-    for (const [key, record] of this.live) {
+    for (const key of removed ?? this.live.keys()) {
       if (!desired.has(key) && !retained.has(key)) {
-        record.element.remove();
+        this.live.get(key)?.element.remove();
         this.live.delete(key);
       }
     }
@@ -340,27 +361,11 @@ export class WebProjector implements RendererPresentationEffect {
       record.order = candidate.order;
     }
 
-    const roots = [...this.live.values()].filter((record) => {
-      const candidate = desired.get(record.identity);
-      return candidate?.parentIdentity === null || (retained.has(record.identity) && record.element.parentNode === this.options.document.body);
-    }).sort((left, right) => lexical(left.subsystemKey, right.subsystemKey) || left.zIndex - right.zIndex ||
-      lexical(left.domainId, right.domainId) || left.order - right.order);
-    let before: ChildNode | null = null;
-    for (let index = roots.length - 1; index >= 0; index -= 1) {
-      const root = roots[index] as LiveElement;
-      if (retained.has(root.identity)) {
-        before = root.element;
-        continue;
-      }
-      if (root.element.nextSibling !== before || root.element.parentNode !== this.options.document.body) {
-        this.options.document.body.insertBefore(root.element, before);
-      }
-      before = root.element;
-    }
+    if (!removed) this.#positionRoots(desired, retained);
 
-    // Position roots first so a descendant-to-root reparent breaks its old ancestry
-    // before another still-live element is moved beneath it.
-    for (const candidate of desired.values()) {
+    // Parent-first placement breaks old ancestry before a retained element
+    // moves beneath a former descendant. Delivery below stays child-first.
+    for (const candidate of [...desired.values()].reverse()) {
       const container = this.live.get(candidate.identity)?.element;
       if (container === undefined) throw new Error("Missing projected container");
       let childBefore: ChildNode | null = null;
@@ -378,12 +383,33 @@ export class WebProjector implements RendererPresentationEffect {
     }
   }
 
+  #positionRoots(desired: Map<string, DesiredNode>, retained: Set<string>): void {
+    const roots = [...this.live.values()].filter((record) => {
+      const candidate = desired.get(record.identity);
+      return candidate?.parentIdentity === null || (retained.has(record.identity) && record.element.parentNode === this.options.document.body);
+    }).sort((left, right) => lexical(left.subsystemKey, right.subsystemKey) || left.zIndex - right.zIndex ||
+      lexical(left.domainId, right.domainId) || left.order - right.order);
+    let before: ChildNode | null = null;
+    for (let index = roots.length - 1; index >= 0; index -= 1) {
+      const root = roots[index] as LiveElement;
+      if (retained.has(root.identity)) {
+        before = root.element;
+        continue;
+      }
+      if (root.element.nextSibling !== before || root.element.parentNode !== this.options.document.body) {
+        this.options.document.body.insertBefore(root.element, before);
+      }
+      before = root.element;
+    }
+  }
+
   // Store snapshots copy only paths to updated nodes. Check the entire changed
   // frontier before any DOM write so a later structural change can fall back
   // without partially delivering the patch. Keep child-before-parent order.
   #applyUpdates(previous: RendererPresentationView, view: RendererPresentationView): boolean {
     if (previous.sessionId !== view.sessionId || previous.subsystems.length !== view.subsystems.length) return false;
     const updates: [LiveElement, RenderNodeV1][] = [];
+    let structural = false;
     for (const [i, subsystem] of view.subsystems.entries()) {
       const prior = previous.subsystems[i];
       if (!prior || subsystem.subsystemKey !== prior.subsystemKey || subsystem.generation !== prior.generation ||
@@ -407,8 +433,29 @@ export class WebProjector implements RendererPresentationEffect {
           }
           return true;
         };
-        if (!visit(old.roots, domain.roots)) return false;
+        if (structural || !visit(old.roots, domain.roots)) {
+          // Root topology affects stacking across domains. Let the full
+          // reconciliation handle that case, including retained authorities.
+          if (old.roots.length !== domain.roots.length ||
+              domain.roots.some((node, k) => node.key !== old.roots[k]?.key)) return false;
+          structural = true;
+        }
       }
+    }
+    if (structural) {
+      const desired = new Map<string, DesiredNode>();
+      const removed = new Set<string>();
+      for (const [i, subsystem] of view.subsystems.entries()) {
+        for (const [j, domain] of subsystem.domains.entries()) {
+          const old = previous.subsystems[i]!.domains[j]!;
+          if (domain.roots !== old.roots) {
+            collectDomain(desired, view.sessionId, subsystem.subsystemKey, subsystem.generation, domain,
+              { previous: old, removed });
+          }
+        }
+      }
+      this.#commit(desired, new Set(), removed);
+      return true;
     }
     // An explicit re-evaluation without a new snapshot still repairs the DOM.
     if (!updates.length) return false;

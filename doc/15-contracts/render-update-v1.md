@@ -787,7 +787,7 @@ no partial authoritative/presentation exposure
 
 Render v1 不规定 Domain/Node/tree/Patch/attrs/generic-data 的固定容量上限，也不允许默认 Runtime 用 configurable resource budget 重建同类 gate。实现仍消耗真实平台资源；真实 allocation、transport 或 host failure 必须传播其真实失败，不得伪装为 peer protocol violation。
 
-Structural Patch 可以构造 isolated full candidate 并在 ordered operations 后执行一次完整最终结构校验；每个 op 仍必须按当时 candidate 验证其局部 precondition。Update-only Patch 应使用 current index 与 touched-path COW，不应扫描无关树或 generic data subtree。
+Structural Patch 可以使用完整副本，也可以共享已验证的不可变子树，暂存受影响路径和索引变更。每个 op 都必须按当时的 candidate 验证局部前提。后者通过插入时检查全域键、移动时检查目标祖先链、删除时消费整棵移除子树的键，以及提交前核对变更节点和位置索引，保持下列最终结构约束。Update-only Patch 应使用 current index 与 touched-path COW，不应扫描无关树或 generic data subtree。
 
 最终 candidate 至少满足：
 

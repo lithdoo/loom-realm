@@ -1,8 +1,10 @@
+import { stageRenderPatch } from "@loomrealm/data";
 import type {
   RenderDomainsV1,
   RenderEventV1,
   RenderNodeUpdateV1,
   RenderPatchV1,
+  RenderPatchOpV1,
   RenderSnapshotV1,
   SubsystemDataPeer,
 } from "@loomrealm/data";
@@ -10,6 +12,7 @@ import type { JsonObject, JsonValue } from "@loomrealm/wire";
 import type {
   RenderDomain,
   RenderDomainState,
+  RenderDomainPatch,
   RenderDomainUpdate,
   RenderEvent,
   RenderNode,
@@ -23,9 +26,7 @@ interface NodeLocation {
 interface DomainRecord {
   wireId: string;
   state: RenderDomainState;
-  readonly liveKeys: Set<string>;
   readonly consumedKeys: Set<string>;
-  tags: Map<string, string>;
   nodes: Map<string, RenderNode>;
   locations: Map<string, NodeLocation>;
   closed: boolean;
@@ -37,7 +38,7 @@ type StateWork =
       readonly kind: "update";
       readonly domain: DomainRecord;
       state: RenderDomainState;
-      readonly ops: readonly RenderNodeUpdateV1[];
+      readonly ops: readonly RenderPatchOpV1[];
       readonly zIndex?: number;
     };
 
@@ -244,8 +245,6 @@ function detachedFrozen<T>(value: T): T {
 
 function validateStateShape(value: unknown): {
   readonly state: RenderDomainState;
-  readonly keys: Set<string>;
-  readonly tags: Map<string, string>;
   readonly nodes: Map<string, RenderNode>;
   readonly locations: Map<string, NodeLocation>;
 } {
@@ -253,8 +252,6 @@ function validateStateShape(value: unknown): {
   exactKeys(value, ["zIndex", "roots"], "RenderDomainState");
   if (!Number.isSafeInteger(value.zIndex)) throw new TypeError("zIndex must be a signed safe integer");
   const rawRoots = denseArray(value.roots, "roots");
-  const keys = new Set<string>();
-  const tags = new Map<string, string>();
   const nodes = new Map<string, RenderNode>();
   const locations = new Map<string, NodeLocation>();
   const roots = new Array<RenderNode>(rawRoots.length);
@@ -273,10 +270,8 @@ function validateStateShape(value: unknown): {
     ownDataObject(frame.raw, "RenderNode");
     exactKeys(frame.raw, ["key", "tag", "attrs", "data", "children"], "RenderNode");
     const key = scalarString(frame.raw.key, false, "RenderNode key");
-    if (keys.has(key)) throw new TypeError("Duplicate RenderNode key");
-    keys.add(key);
+    if (nodes.has(key)) throw new TypeError("Duplicate RenderNode key");
     const tag = scalarString(frame.raw.tag, false, "RenderNode tag");
-    tags.set(key, tag);
     ownDataObject(frame.raw.attrs, "RenderNode attrs");
     const attrs = Object.create(null) as Record<string, string>;
     for (const attrKey of Object.keys(frame.raw.attrs)) {
@@ -303,8 +298,6 @@ function validateStateShape(value: unknown): {
   Object.freeze(roots);
   return {
     state: Object.freeze({ zIndex: value.zIndex as number, roots }),
-    keys,
-    tags,
     nodes,
     locations,
   };
@@ -384,6 +377,42 @@ function validateDelta(
     ...(set === undefined ? {} : { set: Object.freeze(set) }),
     ...(remove === undefined ? {} : { remove: Object.freeze(remove) }),
   } as StringDelta | DataDelta;
+}
+
+function validateNodeUpdate(item: Record<string, unknown>, operation: boolean): ValidatedNodeUpdate {
+  for (const key of Object.keys(item)) {
+    if (key !== "key" && key !== "attrs" && key !== "data" && !(operation && key === "op")) {
+      throw new TypeError("RenderNodeUpdate has invalid members");
+    }
+  }
+  const key = scalarString(optionalMember(item, "key", "RenderNodeUpdate.key"), false, "RenderNodeUpdate key");
+  const attrsRaw = optionalMember<unknown>(item, "attrs", "RenderNodeUpdate.attrs");
+  const dataRaw = optionalMember<unknown>(item, "data", "RenderNodeUpdate.data");
+  if (attrsRaw === undefined && dataRaw === undefined) throw new TypeError("RenderNodeUpdate is empty");
+  const attrs = attrsRaw === undefined ? undefined : validateDelta(attrsRaw, "attrs", "attrs") as StringDelta;
+  const data = dataRaw === undefined ? undefined : validateDelta(dataRaw, "data", "data") as DataDelta;
+  return {
+    key,
+    ...(attrs === undefined ? {} : { attrs }),
+    ...(data === undefined ? {} : { data }),
+  };
+}
+
+function validateOperation(raw: unknown): RenderPatchOpV1 {
+  ownDataObject(raw, "Render operation");
+  const op = optionalMember(raw, "op", "Render operation.op");
+  if (op === "update") return Object.freeze({ op, ...validateNodeUpdate(raw, true) });
+  if (op === "remove") {
+    exactKeys(raw, ["op", "key"], "remove");
+    return Object.freeze({ op, key: scalarString(raw.key, false, "remove key") });
+  }
+  if (op !== "insert" && op !== "move") throw new TypeError("Unknown Render operation");
+  exactKeys(raw, ["op", "parentKey", "beforeKey", op === "insert" ? "node" : "key"], op);
+  const parentKey = raw.parentKey === null ? null : scalarString(raw.parentKey, false, "parentKey");
+  const beforeKey = raw.beforeKey === null ? null : scalarString(raw.beforeKey, false, "beforeKey");
+  if (op === "move") return Object.freeze({ op, parentKey, beforeKey, key: scalarString(raw.key, false, "move key") });
+  const node = validateStateShape({ roots: [raw.node], zIndex: 0 }).state.roots[0]!;
+  return Object.freeze({ op, parentKey, beforeKey, node });
 }
 
 interface DeltaApplyMetrics {
@@ -613,9 +642,7 @@ export class RenderManager {
     const record: DomainRecord = {
       wireId: `d${serial.toString(36)}`,
       state: validated.state,
-      liveKeys: validated.keys,
       consumedKeys: new Set(),
-      tags: validated.tags,
       nodes: validated.nodes,
       locations: validated.locations,
       closed: false,
@@ -626,6 +653,7 @@ export class RenderManager {
     return Object.freeze({
       replace: (state: RenderDomainState) => this.replace(record, state),
       update: (update: RenderDomainUpdate) => this.update(record, update),
+      patch: (patch: RenderDomainPatch) => this.patch(record, patch),
       emit: (event: RenderEvent) => this.emit(record, event),
       close: () => this.closeDomain(record),
     });
@@ -688,21 +716,15 @@ export class RenderManager {
   private replace(domain: DomainRecord, state: RenderDomainState): void {
     this.requireLive(domain);
     const validated = validateStateShape(state);
-    for (const key of validated.keys) {
-      const oldTag = domain.tags.get(key) ?? null;
-      const nextTag = validated.tags.get(key);
-      if (oldTag !== null && oldTag !== nextTag) throw new TypeError("Live RenderNode tag cannot change");
-      if (!domain.liveKeys.has(key) && domain.consumedKeys.has(key)) {
-        throw new TypeError("Removed RenderNode key cannot be reused");
-      }
+    for (const [key, node] of validated.nodes) {
+      const oldTag = domain.nodes.get(key)?.tag;
+      if (oldTag !== undefined && oldTag !== node.tag) throw new TypeError("Live RenderNode tag cannot change");
+      if (domain.consumedKeys.has(key)) throw new TypeError("Removed RenderNode key cannot be reused");
     }
-    for (const key of domain.liveKeys) {
-      if (!validated.keys.has(key)) domain.consumedKeys.add(key);
+    for (const key of domain.nodes.keys()) {
+      if (!validated.nodes.has(key)) domain.consumedKeys.add(key);
     }
-    domain.liveKeys.clear();
-    for (const key of validated.keys) domain.liveKeys.add(key);
     domain.state = validated.state;
-    domain.tags = validated.tags;
     domain.nodes = validated.nodes;
     domain.locations = validated.locations;
     this.enqueueState(domain, "snapshot");
@@ -730,25 +752,11 @@ export class RenderManager {
       const seen = new Set<string>();
       for (const item of list) {
         ownDataObject(item, "RenderNodeUpdate");
-        for (const key of Object.keys(item)) {
-          if (key !== "key" && key !== "attrs" && key !== "data") {
-            throw new TypeError("RenderNodeUpdate has invalid members");
-          }
-        }
-        const key = scalarString(optionalMember(item, "key", "RenderNodeUpdate.key"), false, "RenderNodeUpdate key");
-        if (seen.has(key)) throw new TypeError("Duplicate RenderNodeUpdate key");
-        seen.add(key);
-        if (!domain.liveKeys.has(key)) throw new TypeError("Updated Render node is missing");
-        const attrsRaw = optionalMember<unknown>(item, "attrs", "RenderNodeUpdate.attrs");
-        const dataRaw = optionalMember<unknown>(item, "data", "RenderNodeUpdate.data");
-        if (attrsRaw === undefined && dataRaw === undefined) throw new TypeError("RenderNodeUpdate is empty");
-        const attrs = attrsRaw === undefined ? undefined : validateDelta(attrsRaw, "attrs", "attrs") as StringDelta;
-        const data = dataRaw === undefined ? undefined : validateDelta(dataRaw, "data", "data") as DataDelta;
-        nodes.push({
-          key,
-          ...(attrs === undefined ? {} : { attrs }),
-          ...(data === undefined ? {} : { data }),
-        });
+        const update = validateNodeUpdate(item, false);
+        if (seen.has(update.key)) throw new TypeError("Duplicate RenderNodeUpdate key");
+        seen.add(update.key);
+        if (!domain.nodes.has(update.key)) throw new TypeError("Updated Render node is missing");
+        nodes.push(update);
       }
     }
     const next = applyCow(
@@ -776,10 +784,33 @@ export class RenderManager {
     this.enqueueState(domain, "update", ops, zIndex);
   }
 
+  private patch(domain: DomainRecord, raw: RenderDomainPatch): void {
+    this.requireLive(domain);
+    ownDataObject(raw, "RenderDomainPatch");
+    exactKeys(raw, hasOwn(raw, "zIndex") ? ["ops", "zIndex"] : ["ops"], "RenderDomainPatch");
+    const zIndex = optionalMember<number>(raw, "zIndex", "zIndex");
+    if (zIndex !== undefined && !Number.isSafeInteger(zIndex)) throw new TypeError("zIndex must be a signed safe integer");
+    const ops = Object.freeze(denseArray(raw.ops, "ops").map(validateOperation));
+    if (!ops.length && zIndex === undefined) throw new TypeError("RenderDomainPatch is empty");
+    const next = stageRenderPatch(domain.state.roots, domain, domain.consumedKeys, ops, message => {
+      throw new TypeError(message);
+    });
+    const state = Object.freeze({ zIndex: zIndex ?? domain.state.zIndex, roots: next.roots });
+    for (const key of next.removed) {
+      domain.nodes.delete(key);
+      domain.locations.delete(key);
+      domain.consumedKeys.add(key);
+    }
+    for (const [key, node] of next.nodes) domain.nodes.set(key, node);
+    for (const [key, location] of next.locations) domain.locations.set(key, location);
+    domain.state = state;
+    this.enqueueState(domain, "update", ops, zIndex);
+  }
+
   private emit(domain: DomainRecord, raw: RenderEvent): void {
     this.requireLive(domain);
     const event = validateEventShape(raw);
-    if (!domain.liveKeys.has(event.targetKey)) throw new TypeError("Stale Render Event target");
+    if (!domain.nodes.has(event.targetKey)) throw new TypeError("Stale Render Event target");
     if (this.peer === null) return;
     this.coalescibleSnapshots.delete(domain);
     this.enqueue({ kind: "event", domain, event });
@@ -829,7 +860,7 @@ export class RenderManager {
   private enqueueState(
     domain: DomainRecord,
     kind: "snapshot" | "update",
-    ops?: readonly RenderNodeUpdateV1[],
+    ops?: readonly RenderPatchOpV1[],
     zIndex?: number,
     state = domain.state,
   ): void {

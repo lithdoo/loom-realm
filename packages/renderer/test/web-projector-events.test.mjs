@@ -372,9 +372,8 @@ for (const operation of ["insert", "remove", "move"]) {
       move: { op: "move", key: "B", parentKey: "A", beforeKey: null },
     };
     h.patch([ops[operation]]);
-    assert.notEqual(h.currentData(), before);
-    assert.deepEqual(h.currentData(), before);
-    assert.ok(h.traversals() > 0, "structural change still incurs its first deep comparison");
+    assert.equal(h.currentData(), before);
+    assert.equal(h.traversals(), 0, "structural change must not enumerate unchanged data");
     h.attrsFastPath();
     assert.equal(h.document.body.children[0], a);
     assert.equal(a.context, context);
@@ -563,4 +562,42 @@ test("subclass members cannot intercept projection or be overwritten by retained
   }
   projector.teardown();
   assert.equal(projector.projected, "owned by subclass");
+});
+
+test("local structure skips static branches and preserves live elements across skipped mixed revisions", t => {
+  const h = storeProjectorHarness(t);
+  const [a, b, otherA] = h.document.body.children;
+  const insert = (key, parentKey) => ({ op: "insert", parentKey, beforeKey: null, node: node(key) });
+  h.patch([
+    insert("static", "A"), insert("branch", "A"), insert("leaf", "branch"), insert("gone", "B"),
+    { op: "update", key: "static", attrs: { set: { fixed: "yes" } } },
+    { op: "update", key: "leaf", attrs: { set: { x: "1" } } },
+  ]);
+  h.reevaluate();
+  const [fixed, branch] = a.children;
+  const [leaf] = branch.children;
+  const [gone] = b.children;
+  const leafContext = leaf.context;
+  const read = t.mock.method(fixed, "getAttribute");
+  const delivery = [];
+  leaf.receiveRenderData = data => delivery.push(["leaf", data.n]);
+  b.receiveRenderData = data => delivery.push(["B", data.n]);
+  h.patch([
+    { op: "move", key: "leaf", parentKey: "B", beforeKey: "gone" },
+    { op: "remove", key: "gone" },
+    { op: "move", key: "branch", parentKey: "leaf", beforeKey: null },
+    { op: "update", key: "leaf", attrs: { set: { x: "2" } }, data: { set: { n: 2 } } },
+  ]);
+  h.patch([insert("later", "B"), { op: "update", key: "B", data: { set: { n: 3 } } }]);
+  h.patch([{ op: "update", key: "A", attrs: { set: { other: "4" } } }], "other");
+  h.reevaluate();
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(b.children[0], leaf);
+  assert.equal(leaf.children[0], branch);
+  assert.equal(leaf.context, leafContext);
+  assert.equal(leaf.getAttribute("x"), "2");
+  assert.equal(gone.parentNode, null);
+  assert.equal(otherA.getAttribute("other"), "4");
+  assert.deepEqual(delivery, [["leaf", 2], ["B", 3]]);
+  assert.deepEqual(h.failures, []);
 });

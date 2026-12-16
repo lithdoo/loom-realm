@@ -1,4 +1,5 @@
 export { createSubsystemDataPeer, createRendererDataPeer } from "./peers.js";
+export { stageRenderPatch } from "./render-patch.js";
 export {
   RENDERER_DATA_PROFILE_V3,
 } from "./model.js";

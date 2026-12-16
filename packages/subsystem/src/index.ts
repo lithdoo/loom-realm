@@ -24,6 +24,7 @@ export type {
   RenderDomainState,
   RenderEvent,
   RenderDomain,
+  RenderDomainPatch,
   RenderDomainUpdate,
 } from "./render.js";
 export type {

@@ -82,6 +82,8 @@ business state change
 
 RenderDomain 不是“一 Frame 一个 Domain”。Owner 显式创建和关闭 Domain；Runtime terminal 会使所有 author mutation path inert。失败的 candidate validation/commit 不得留下半提交状态，DOM 永远不是 RenderDomain source。
 
+完整状态使用 `replace`，仅更新现有节点使用 `update`。需要在一次提交里增删、移动节点并更新 attrs、data 或 zIndex 时，使用 `patch({ ops, zIndex? })`。操作按数组顺序读取前一步的结果，整批通过后才提交。首次发布、重连和事件屏障沿用原有规则。见[结构增量与接入示例](../30-development/render-patch.md)。
+
 ## 5. Presentation Events
 
 物理设备组件位于 `game-libs/`，通过 Web Presentation v3 发布通用 custom event。`"top-frame"` 路径由 Renderer 从 current Control v2 snapshot 派生可信 destination lease：

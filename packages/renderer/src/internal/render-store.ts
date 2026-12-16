@@ -1,3 +1,4 @@
+import { stageRenderPatch } from "@loomrealm/data";
 import type {
   DataInboundDisposition,
   RenderDomainsV1,
@@ -20,7 +21,7 @@ interface MutableNode {
   tag: string;
   attrs: Record<string, string>;
   data: Record<string, JsonValue>;
-  children: MutableNode[];
+  children: readonly RenderNodeV1[];
 }
 
 interface NodeLocation {
@@ -29,7 +30,7 @@ interface NodeLocation {
 }
 
 interface TreeIndex {
-  readonly nodes: Map<string, MutableNode>;
+  readonly nodes: Map<string, RenderNodeV1>;
   readonly locations: Map<string, NodeLocation>;
 }
 
@@ -38,8 +39,8 @@ interface DomainReplica {
   baselined: boolean;
   revision: number | null;
   zIndex: number;
-  roots: MutableNode[];
-  nodes: Map<string, MutableNode>;
+  roots: readonly RenderNodeV1[];
+  nodes: Map<string, RenderNodeV1>;
   locations: Map<string, NodeLocation>;
 }
 
@@ -99,16 +100,16 @@ function cloneJson<T extends JsonValue>(value: T): T {
   return root as T;
 }
 
-function cloneTree(roots: readonly RenderNodeV1[] | readonly MutableNode[]): {
-  readonly roots: MutableNode[];
+function cloneTree(roots: readonly RenderNodeV1[]): {
+  readonly roots: RenderNodeV1[];
   readonly index: TreeIndex;
 } {
-  const copiedRoots = new Array<MutableNode>(roots.length);
-  const nodes = new Map<string, MutableNode>();
+  const copiedRoots = new Array<RenderNodeV1>(roots.length);
+  const nodes = new Map<string, RenderNodeV1>();
   const locations = new Map<string, NodeLocation>();
   const stack: Array<{
-    readonly raw: RenderNodeV1 | MutableNode;
-    readonly parentChildren: MutableNode[];
+    readonly raw: RenderNodeV1;
+    readonly parentChildren: RenderNodeV1[];
     readonly index: number;
     readonly parentKey: string | null;
   }> = [];
@@ -120,17 +121,15 @@ function cloneTree(roots: readonly RenderNodeV1[] | readonly MutableNode[]): {
     if (nodes.has(frame.raw.key)) violation("Duplicate Render node key");
     const attrs = Object.create(null) as Record<string, string>;
     for (const key of Object.keys(frame.raw.attrs)) attrs[key] = frame.raw.attrs[key] as string;
-    const clonedData = cloneJson(frame.raw.data) as Record<string, JsonValue>;
-    const data = Object.create(null) as Record<string, JsonValue>;
-    for (const key of Object.keys(clonedData)) data[key] = clonedData[key]!;
-    const children = new Array<MutableNode>(frame.raw.children.length);
-    const node: MutableNode = {
+    const data = cloneJson(frame.raw.data);
+    const children = new Array<RenderNodeV1>(frame.raw.children.length);
+    const node: RenderNodeV1 = Object.freeze({
       key: frame.raw.key,
       tag: frame.raw.tag,
-      attrs,
+      attrs: Object.freeze(attrs),
       data,
       children,
-    };
+    });
     frame.parentChildren[frame.index] = node;
     nodes.set(node.key, node);
     locations.set(node.key, { parentKey: frame.parentKey, index: frame.index });
@@ -138,23 +137,8 @@ function cloneTree(roots: readonly RenderNodeV1[] | readonly MutableNode[]): {
       stack.push({ raw: frame.raw.children[index]!, parentChildren: children, index, parentKey: node.key });
     }
   }
+  for (const node of nodes.values()) Object.freeze(node.children);
   return { roots: copiedRoots, index: { nodes, locations } };
-}
-
-function indexTree(roots: readonly MutableNode[]): TreeIndex {
-  const nodes = new Map<string, MutableNode>();
-  const locations = new Map<string, NodeLocation>();
-  const stack = roots.map((node, index) => ({ node, parentKey: null as string | null, index }));
-  while (stack.length > 0) {
-    const entry = stack.pop()!;
-    if (nodes.has(entry.node.key)) violation("Duplicate Render node key or cyclic tree");
-    nodes.set(entry.node.key, entry.node);
-    locations.set(entry.node.key, { parentKey: entry.parentKey, index: entry.index });
-    for (let index = entry.node.children.length - 1; index >= 0; index -= 1) {
-      stack.push({ node: entry.node.children[index]!, parentKey: entry.node.key, index });
-    }
-  }
-  return { nodes, locations };
 }
 
 // A caller can freeze just the root array while retaining mutable descendants.
@@ -170,72 +154,14 @@ function sealRootList(roots: readonly RenderNodeV1[]): void {
   committedRoots.add(roots);
 }
 
-function freezeTree(roots: readonly MutableNode[]): void {
-  const stack: Array<{ readonly node: MutableNode; readonly visited: boolean }> = [];
-  for (let index = roots.length - 1; index >= 0; index -= 1) {
-    stack.push({ node: roots[index]!, visited: false });
+// Store inputs may be retained by the transport. Detach only newly supplied
+// payloads. The semantic builder can then share every other frozen value.
+function detachOperation(op: RenderPatchOpV1): RenderPatchOpV1 {
+  if (op.op === "insert") return { ...op, node: cloneTree([op.node]).roots[0]! };
+  if (op.op === "update" && op.data?.set !== undefined) {
+    return { ...op, data: { ...op.data, set: cloneJson(op.data.set) } };
   }
-  while (stack.length > 0) {
-    const entry = stack.pop()!;
-    if (entry.visited) {
-      Object.freeze(entry.node.attrs);
-      Object.freeze(entry.node.data);
-      Object.freeze(entry.node.children);
-      Object.freeze(entry.node);
-      continue;
-    }
-    stack.push({ node: entry.node, visited: true });
-    for (let index = entry.node.children.length - 1; index >= 0; index -= 1) {
-      stack.push({ node: entry.node.children[index]!, visited: false });
-    }
-  }
-  sealRootList(roots);
-}
-
-function collectKeys(node: MutableNode): string[] {
-  const result: string[] = [];
-  const stack = [node];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    result.push(current.key);
-    for (const child of current.children) stack.push(child);
-  }
-  return result;
-}
-
-function containerFor(
-  roots: MutableNode[],
-  nodes: ReadonlyMap<string, MutableNode>,
-  parentKey: string | null,
-): MutableNode[] {
-  if (parentKey === null) return roots;
-  const parent = nodes.get(parentKey);
-  if (parent === undefined) violation("Missing Patch destination parent");
-  return parent.children;
-}
-
-function destination(
-  roots: MutableNode[],
-  index: TreeIndex,
-  parentKey: string | null,
-  beforeKey: string | null,
-): { readonly container: MutableNode[]; readonly index: number } {
-  const container = containerFor(roots, index.nodes, parentKey);
-  if (beforeKey === null) return { container, index: container.length };
-  const before = index.locations.get(beforeKey);
-  if (before === undefined || before.parentKey !== parentKey) violation("beforeKey is not a destination sibling");
-  return { container, index: before.index };
-}
-
-function reindexContainer(
-  index: TreeIndex,
-  container: readonly MutableNode[],
-  parentKey: string | null,
-  start = 0,
-): void {
-  for (let position = start; position < container.length; position += 1) {
-    index.locations.set(container[position]!.key, { parentKey, index: position });
-  }
+  return op;
 }
 
 function applyDelta<T extends string | JsonValue>(
@@ -408,7 +334,7 @@ export class RendererRenderStore {
         nodes: index.nodes,
         locations: index.locations,
       };
-      freezeTree(roots);
+      sealRootList(roots);
       this.identities.set(message.domainId, { liveTags: nextTags, consumedKeys: consumed });
       this.domains.set(message.domainId, committed);
       return accepted;
@@ -432,26 +358,27 @@ export class RendererRenderStore {
         this.commitUpdateOnlyPatch(current, message);
         return accepted;
       }
-      const cloned = cloneTree(current.roots);
-      const roots = cloned.roots;
-      const candidateIndex = cloned.index;
-      const sourceIdentity = this.identities.get(message.domainId);
-      if (sourceIdentity === undefined) violation("Missing Domain identity state");
-      const liveTags = new Map(sourceIdentity.liveTags);
-      const consumedKeys = new Set(sourceIdentity.consumedKeys);
-      for (const op of message.ops) this.applyOperation(roots, candidateIndex, liveTags, consumedKeys, op);
-      const finalIndex = indexTree(roots);
+      const identity = this.identities.get(message.domainId);
+      if (identity === undefined) violation("Missing Domain identity state");
+      const next = stageRenderPatch(current.roots, current, identity.consumedKeys, message.ops.map(detachOperation), violation);
       const committed: DomainReplica = {
-        domainId: current.domainId,
-        baselined: true,
+        ...current,
         revision: message.revision,
         zIndex: message.zIndex ?? current.zIndex,
-        roots,
-        nodes: finalIndex.nodes,
-        locations: finalIndex.locations,
+        roots: next.roots,
       };
-      freezeTree(roots);
-      this.identities.set(message.domainId, { liveTags, consumedKeys });
+      sealRootList(next.roots);
+      for (const key of next.removed) {
+        identity.liveTags.delete(key);
+        identity.consumedKeys.add(key);
+        current.nodes.delete(key);
+        current.locations.delete(key);
+      }
+      for (const [key, node] of next.nodes) {
+        identity.liveTags.set(key, node.tag);
+        current.nodes.set(key, node);
+      }
+      for (const [key, location] of next.locations) current.locations.set(key, location);
       this.domains.set(message.domainId, committed);
       return accepted;
     } catch (cause) {
@@ -535,11 +462,10 @@ export class RendererRenderStore {
       return;
     }
     const clones = new Map<string, MutableNode>();
-    const copiedChildren = new Set<string>();
+    const copiedChildren = new Map<string, RenderNodeV1[]>();
     const copiedAttrs = new Set<string>();
     const copiedData = new Set<string>();
-    let roots = current.roots;
-    let rootsCopied = false;
+    let roots: RenderNodeV1[] | undefined;
 
     const ensurePath = (targetKey: string): MutableNode => {
       const path: string[] = [];
@@ -565,19 +491,18 @@ export class RendererRenderStore {
         };
         clones.set(key, clone);
         if (location.parentKey === null) {
-          if (!rootsCopied) {
-            roots = roots.slice();
-            rootsCopied = true;
-          }
+          roots ??= current.roots.slice();
           roots[location.index] = clone;
         } else {
           const parent = clones.get(location.parentKey);
           if (parent === undefined) throw new Error("Render parent path index is inconsistent");
-          if (!copiedChildren.has(location.parentKey)) {
-            parent.children = parent.children.slice();
-            copiedChildren.add(location.parentKey);
+          let children = copiedChildren.get(location.parentKey);
+          if (!children) {
+            children = parent.children.slice();
+            copiedChildren.set(location.parentKey, children);
+            parent.children = children;
           }
-          parent.children[location.index] = clone;
+          children[location.index] = clone;
         }
       }
       const node = clones.get(targetKey);
@@ -613,81 +538,16 @@ export class RendererRenderStore {
       if (copiedChildren.has(key)) Object.freeze(node.children);
       Object.freeze(node);
     }
-    if (rootsCopied) sealRootList(roots);
+    if (roots) sealRootList(roots);
     for (const [key, node] of clones) current.nodes.set(key, node);
     this.domains.set(current.domainId, {
       domainId: current.domainId,
       baselined: true,
       revision: message.revision,
       zIndex: message.zIndex ?? current.zIndex,
-      roots,
+      roots: roots ?? current.roots,
       nodes: current.nodes,
       locations: current.locations,
     });
-  }
-
-  private applyOperation(
-    roots: MutableNode[],
-    index: TreeIndex,
-    liveTags: Map<string, string>,
-    consumedKeys: Set<string>,
-    op: RenderPatchOpV1,
-  ): void {
-    if (op.op === "insert") {
-      const inserted = cloneTree([op.node]);
-      const node = inserted.roots[0]!;
-      for (const [key] of inserted.index.nodes) {
-        if (liveTags.has(key) || consumedKeys.has(key)) violation("Inserted Render node key was already used");
-      }
-      const target = destination(roots, index, op.parentKey, op.beforeKey);
-      target.container.splice(target.index, 0, node);
-      for (const [key, insertedNode] of inserted.index.nodes) {
-        index.nodes.set(key, insertedNode);
-        const location = inserted.index.locations.get(key)!;
-        index.locations.set(key, key === node.key
-          ? { parentKey: op.parentKey, index: target.index }
-          : location);
-        liveTags.set(key, insertedNode.tag);
-      }
-      reindexContainer(index, target.container, op.parentKey, target.index);
-      return;
-    }
-    if (op.op === "remove") {
-      const location = index.locations.get(op.key);
-      if (location === undefined) violation("Removed Render node is missing");
-      const container = containerFor(roots, index.nodes, location.parentKey);
-      const removed = container[location.index];
-      if (removed === undefined || removed.key !== op.key) throw new Error("Render location index is inconsistent");
-      container.splice(location.index, 1);
-      for (const key of collectKeys(removed)) {
-        liveTags.delete(key);
-        consumedKeys.add(key);
-        index.nodes.delete(key);
-        index.locations.delete(key);
-      }
-      reindexContainer(index, container, location.parentKey, location.index);
-      return;
-    }
-    if (op.op === "move") {
-      if (op.beforeKey === op.key || op.parentKey === op.key) violation("Render node cannot move relative to itself");
-      const location = index.locations.get(op.key);
-      if (location === undefined) violation("Moved Render node is missing");
-      const source = containerFor(roots, index.nodes, location.parentKey);
-      const node = source[location.index];
-      if (node === undefined || node.key !== op.key) throw new Error("Render location index is inconsistent");
-      const subtree = new Set(collectKeys(node));
-      if (op.parentKey !== null && subtree.has(op.parentKey)) violation("Render node cannot move under descendant");
-      if (op.beforeKey !== null && subtree.has(op.beforeKey)) violation("Render node cannot move before its own subtree");
-      source.splice(location.index, 1);
-      reindexContainer(index, source, location.parentKey, location.index);
-      const target = destination(roots, index, op.parentKey, op.beforeKey);
-      target.container.splice(target.index, 0, node);
-      reindexContainer(index, target.container, op.parentKey, target.index);
-      return;
-    }
-    const node = index.nodes.get(op.key);
-    if (node === undefined) violation("Updated Render node is missing");
-    if (op.attrs !== undefined) applyDelta(node.attrs, op.attrs);
-    if (op.data !== undefined) applyDelta(node.data, op.data);
   }
 }

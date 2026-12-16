@@ -21,7 +21,7 @@ The package projects frozen/shared runtime semantics into narrow business capabi
 
 - definition lifecycle / `Frame` / `FrameOutcome`;
 - Frame-scoped Presentation Event listeners and currentness gating;
-- authoritative `RenderDomain` authoring, including complete replacement and existing-node update;
+- authoritative `RenderDomain` authoring with replacement, existing-node update and ordered mixed patches;
 - readonly `ContentClient` access;
 - session-scoped Shared State client access where composed by the host;
 - readonly current viewport facts where the current Renderer Data profile provides them.
@@ -92,11 +92,13 @@ business state change
 → Renderer current replica
 ```
 
-The author-facing Domain supports the current narrow operations needed by game libraries: complete authoritative replacement, existing-node update, author event emission where defined, and close. It does not expose domain IDs, wire revisions, carrier/send results, Renderer Store state or publication acknowledgements as business APIs.
+The author-facing Domain supports `replace`, `update`, `patch`, `emit` and `close`. It does not expose domain IDs, wire revisions, carrier/send results, Renderer Store state or publication acknowledgements as business APIs.
 
 Durable rules:
 
-- complete topology changes are expressed as a complete candidate/replace, not as hidden incremental node creation;
+- `replace` supplies a complete candidate. `patch` explicitly orders insert, remove, move and update within one candidate and can include zIndex.
+- Author validation detaches inserted subtrees and delta values. The shared semantic step stages edits to the current node and location indexes. Commit consumes removed keys and installs the candidate only after every operation succeeds.
+- Pending snapshots may absorb state changes until an event barrier. A fresh carrier always receives the registry and the latest complete state. An established carrier can publish a mixed batch in one revision.
 - existing-node `update` only mutates already current nodes and preserves Render Update v1 semantics;
 - deterministic validation/capacity failure occurs before mutating the current Domain candidate;
 - a failed authoritative mutation is not reported as success and cannot leave business code believing an uncommitted candidate is current;

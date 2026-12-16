@@ -1,5 +1,7 @@
 # 性能资格
 
+[结构增量微基准](./render-patch.md)单独测量框架发布、编解码和 Store 成本。浏览器首帧、输入延迟和设备验收仍按各自的测量口径记录。
+
 ## Performance Qualification Profile v1
 
 2026-10-09 maintainer decision 定义当前产品 movement first-motion-paint gate。Current threshold authority 与当前 measurement contract 在本页；历史 implementation spec / strict uniform-50 measurement 只保留 provenance。

@@ -91,8 +91,13 @@ export async function runM11RenderVertical() {
         return {
           async frame() {
             await wait(paths.updatePath);
-            domain.replace(makeState("updated"));
-            domain.emit({ targetKey: "hero", name: "pulse", data: { step: 1 } });
+            domain.patch({ ops: [
+              { op: "insert", parentKey: "hero", beforeKey: null,
+                node: { key: "badge", tag: "sprite", attrs: {}, data: {}, children: [] } },
+              { op: "update", key: "hero", attrs: { set: { phase: "updated" } } },
+              { op: "update", key: "badge", data: { set: { step: 1 } } },
+            ] });
+            domain.emit({ targetKey: "badge", name: "pulse", data: { step: 1 } });
             await wait(paths.reconnectPath);
             domain.replace(makeState("reconnected"));
             await wait(paths.closePath);

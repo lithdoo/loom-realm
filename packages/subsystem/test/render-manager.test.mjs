@@ -661,3 +661,110 @@ test("backlog retains every accepted Event before later authoritative work", asy
   assert.equal(current.messages.at(-1).type, "render.patch");
   assert.equal(current.messages.at(-1).ops[0].data.set.hold, 2);
 });
+
+test("ordered patch detaches inputs, fences events and shares immutable state across rebaseline", async () => {
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([node("root", [node("static"), node("b"), node("a")],
+    "group", {}, { retained: { list: [1, 2] } })]));
+  const first = peer();
+  manager.setDataPeer(first);
+  await settle();
+  const before = first.messages[1].roots[0];
+  const birth = node("fresh", [node("label")], "sprite", {}, { nested: { x: 1 } });
+  const payload = { tick: [4] };
+  const ops = [
+    { op: "insert", node: birth, parentKey: "root", beforeKey: "b" },
+    { op: "move", key: "a", parentKey: "fresh", beforeKey: "label" },
+    { op: "update", key: "label", attrs: { set: { text: "hit" } } },
+    { op: "update", key: "root", data: { set: { payload } } },
+    { op: "remove", key: "b" },
+  ];
+  domain.emit({ targetKey: "b", name: "before", data: {} });
+  domain.patch({ zIndex: -3, ops });
+  domain.emit({ targetKey: "label", name: "after", data: {} });
+  domain.update({ nodes: [{ key: "a", attrs: { set: { x: "5" } } }] });
+  ops.length = 0;
+  birth.data.nested.x = 99;
+  payload.tick[0] = 42;
+  await settle();
+  assert.deepEqual(first.messages.slice(2).map(m => m.name ?? [m.type, m.baseRevision, m.revision]),
+    ["before", ["render.patch", 1, 2], "after", ["render.patch", 2, 3]]);
+  const patch = first.messages[3];
+  assert.equal(patch.zIndex, -3);
+  assert.equal(patch.ops.length, 5);
+  assert.equal(patch.ops[0].node.data.nested.x, 1);
+  assert.equal(patch.ops[0].node.children.length, 1, "wire insert precedes the move");
+  assert.equal(patch.ops[3].data.set.payload.tick[0], 4);
+  assert.deepEqual(before.children.map(n => n.key), ["static", "b", "a"]);
+  assert.throws(() => domain.emit({ targetKey: "b", name: "stale", data: {} }), /Stale/);
+
+  const second = peer();
+  manager.setDataPeer(second);
+  await settle();
+  const baseline = second.messages[1];
+  const after = baseline.roots[0];
+  assert.equal(baseline.revision, 1);
+  assert.equal(baseline.zIndex, -3);
+  assert.equal(after.children[0], before.children[0]);
+  assert.equal(after.data.retained, before.data.retained);
+  assert.deepEqual(after.children.map(n => n.key), ["static", "fresh"]);
+  assert.deepEqual(after.children[1].children.map(n => n.key), ["a", "label"]);
+  assert.equal(after.children[1].children[0].attrs.x, "5");
+  assert.equal(after.children[1].children[1].attrs.text, "hit");
+  assert.ok(Object.isFrozen(after.children[1].children));
+  assert.throws(() => domain.replace(state([node("b")])), /reused/);
+  domain.patch({ ops: [], zIndex: 0 });
+  await settle();
+  assert.equal(second.messages[2].baseRevision, 1);
+  assert.equal(second.messages[2].revision, 2);
+});
+
+test("invalid patch rolls back keys, index, queue and zIndex even after insert, move and removal", async () => {
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([node("p", [node("a"), node("b", [node("c")])])]));
+  const current = peer();
+  manager.setDataPeer(current);
+  await settle();
+  const before = manager.snapshotForQualification();
+  const insert = { op: "insert", parentKey: "p", beforeKey: null, node: node("new") };
+  const prefix = [insert, { op: "move", key: "a", parentKey: "new", beforeKey: null },
+    { op: "remove", key: "b" }, { op: "update", key: "p", data: { set: { i: 4 } } }];
+  for (const last of [
+    { ...insert, node: node("c") }, { ...insert, node: node("nested", [node("a")]) },
+    { op: "move", key: "p", parentKey: "a", beforeKey: null },
+    { op: "move", key: "a", parentKey: "p", beforeKey: "c" },
+    { op: "update", key: "p", data: { remove: ["absent"] } },
+    { op: "remove", key: "c" },
+  ]) assert.throws(() => domain.patch({ ops: [...prefix, last], zIndex: 7 }), TypeError);
+  for (const invalid of [
+    {}, { ops: [] }, { ops: new Array(1) }, { ops: [insert], revision: 1 },
+    { ops: [insert], zIndex: undefined }, { ops: [], zIndex: 1.5 },
+    { ops: [{ ...insert, beforeKey: undefined }] }, { ops: [{ ...insert, node: node("z", [node("z")]) }] },
+    { ops: [{ op: "remove", key: "a", tag: "extra" }] }, { ops: [{ op: "unknown" }] },
+    { ops: [{ op: "update", key: "a", data: { set: { n: Infinity } } }] },
+    { ops: [{ get op() { assert.fail("must not invoke accessor"); } }] },
+  ]) assert.throws(() => domain.patch(invalid), TypeError);
+  assert.deepEqual(manager.snapshotForQualification(), before);
+  assert.equal(current.messages.length, 2);
+  domain.patch({ ops: prefix });
+  assert.throws(() => domain.patch({ ops: [{ ...insert, node: node("c") }] }), /already used/);
+  await settle();
+  assert.equal(current.messages[2].revision, 2);
+  domain.close();
+  assert.throws(() => domain.patch({ ops: [insert] }), /closed/);
+});
+
+test("before baseline a structural batch folds into a snapshot and cannot cross an event", async () => {
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([]));
+  const current = peer();
+  manager.setDataPeer(current);
+  domain.patch({ ops: [{ op: "insert", node: node("first"), parentKey: null, beforeKey: null }] });
+  domain.emit({ targetKey: "first", name: "visible", data: {} });
+  domain.patch({ ops: [{ op: "remove", key: "first" }] });
+  await settle();
+  assert.deepEqual(current.messages.map(m => m.type), ["render.domains", "render.snapshot", "render.event", "render.snapshot"]);
+  assert.equal(current.messages[1].roots[0].key, "first");
+  assert.deepEqual(current.messages[3].roots, []);
+  assert.equal(current.messages[3].revision, 2);
+});

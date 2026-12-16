@@ -211,7 +211,7 @@ test("update-only Patch shares untouched large data and clones the path once", (
   store.beginCarrier();
   store.onDomains(domains("d1"));
   const keep = { blob: "x".repeat(64) };
-  store.onSnapshot(snapshot("d1", 1, [node("root", [node("leaf")], { x: "1" }, { keep, n: 1 })]));
+  store.onSnapshot(snapshot("d1", 1, [node("root", [node("leaf")], "sprite", { x: "1" }, { keep, n: 1 })]));
   const before = store.snapshotForQualification().domains[0].roots[0];
   assert.deepEqual(store.onPatch({
     type: "render.patch",
@@ -287,7 +287,11 @@ test("large indexed Store separates update-only path cost from structural candid
   };
   process.stdout.write(`RENDERER_STORE_BENCH ${JSON.stringify(report)}\n`);
   assert.equal(report.unchangedLargeDataIdentityReused, true);
-  assert.ok(report.updateOnlyMs.p95 < report.structuralPatchMs);
+  const afterInsert = store.snapshotForQualification().domains[0].roots[0];
+  assert.equal(afterInsert.data.large, retainedLarge);
+  assert.equal(afterInsert.children[0], retainedFirstChild);
+  assert.equal(afterInsert.children.at(-2), afterUpdates.roots[0].children.at(-1));
+  assert.equal(afterInsert.children.at(-1).key, "inserted");
 });
 
 test("zIndex-only Patch reuses roots identity", () => {
@@ -329,4 +333,60 @@ test("update-only Patch exceeds historical data size and preserves ordered opera
   const current = store.snapshotForQualification().domains[0];
   assert.equal(current.revision, 2);
   assert.equal(current.roots[0].data.value, undefined);
+});
+
+test("mixed patch retries from the same revision without leaking index edits, identities or mutable inputs", () => {
+  const store = new RendererRenderStore(1);
+  store.beginCarrier();
+  store.onDomains(domains("d"));
+  store.onSnapshot(snapshot("d", 1, [node("p", [node("a"), node("b", [node("c")]), node("d")],
+    "group", {}, { keep: { nested: true } })], 3));
+  const read = () => store.snapshotForQualification().domains[0];
+  const before = read();
+  const fresh = node("fresh", [node("inner")], "group", {}, { value: [1] });
+  const value = { n: 1 };
+  const ops = [
+    { op: "insert", parentKey: "p", beforeKey: "b", node: fresh },
+    { op: "move", key: "a", parentKey: "fresh", beforeKey: "inner" },
+    { op: "move", key: "c", parentKey: null, beforeKey: "p" },
+    { op: "remove", key: "b" },
+    { op: "update", key: "p", data: { set: { value } } },
+    { op: "update", key: "inner", attrs: { set: { x: "2" } } },
+    { op: "update", key: "inner", attrs: { remove: ["x"] } },
+  ];
+  const message = { type: "render.patch", domainId: "d", baseRevision: 1, revision: 2, zIndex: 5, ops };
+  for (const last of [
+    { op: "move", key: "p", parentKey: "inner", beforeKey: null },
+    { op: "insert", parentKey: null, beforeKey: null, node: node("b") },
+    { op: "update", key: "inner", attrs: { remove: ["x"] } },
+  ]) {
+    assert.equal(store.onPatch({ ...message, ops: [...ops, last] }).kind, "protocol-fatal");
+    assert.deepEqual(read(), before);
+    assert.equal(read().roots, before.roots);
+    assert.equal(store.isPresentationTargetCurrent("d", "b"), true);
+    assert.equal(store.isPresentationTargetCurrent("d", "fresh"), false);
+  }
+  assert.equal(store.onPatch(message).kind, "accepted");
+  fresh.data.value[0] = 9;
+  value.n = 9;
+  const { roots: [c, p], zIndex, revision } = read();
+  assert.equal(zIndex, 5);
+  assert.equal(revision, 2);
+  assert.equal(c, before.roots[0].children[1].children[0]);
+  assert.deepEqual(p.children.map(n => n.key), ["fresh", "d"]);
+  assert.equal(p.children[0].children[0], before.roots[0].children[0]);
+  assert.equal(p.children[1], before.roots[0].children[2]);
+  assert.equal(p.data.keep, before.roots[0].data.keep);
+  assert.equal(p.data.value.n, 1);
+  assert.equal(p.children[0].data.value[0], 1);
+  assert.ok(Object.isFrozen(p.children[0].data.value));
+  assert.ok(Object.isFrozen(p.children[0].children));
+  assert.equal(store.isPresentationTargetCurrent("d", "b"), false);
+  assert.equal(store.onPatch({ ...message, baseRevision: 2, revision: 3, ops: [
+    { op: "update", key: "a", attrs: { set: { step: "3" } } },
+    { op: "update", key: "d", attrs: { set: { step: "3" } } },
+  ] }).kind, "accepted");
+  assert.equal(read().roots[1].children[0].children[0].attrs.step, "3");
+  assert.equal(read().roots[1].children[1].attrs.step, "3");
+  assert.equal(p.children[1].attrs.step, undefined);
 });

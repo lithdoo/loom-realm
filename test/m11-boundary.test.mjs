@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 const root = new URL("../", import.meta.url);
 const read = (relative) => readFile(new URL(relative, root), "utf8");
 
-test("Subsystem exposes the exact frozen M11 Render author projection", async () => {
+test("Subsystem exposes Render author operations without wire authority", async () => {
   const index = await read("packages/subsystem/dist/index.d.ts");
   const model = await read("packages/subsystem/dist/model.d.ts");
   const render = await read("packages/subsystem/dist/render.d.ts");
@@ -15,6 +15,8 @@ test("Subsystem exposes the exact frozen M11 Render author projection", async ()
   assert.match(render, /type RenderNode = RenderNodeV1/);
   assert.match(render, /replace\(state: RenderDomainState\): void/);
   assert.match(render, /update\(update: RenderDomainUpdate\): void/);
+  assert.match(render, /patch\(patch: RenderDomainPatch\): void/);
+  assert.match(index, /\bRenderDomainPatch\b/);
   assert.match(render, /emit\(event: RenderEvent\): void/);
   assert.match(index, /\bRenderDomainUpdate\b/);
   assert.doesNotMatch(index, /\bRenderStringDelta\b|\bRenderDataDelta\b|\bRenderNodeUpdate\b/);
