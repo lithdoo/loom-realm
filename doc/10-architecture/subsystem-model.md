@@ -82,7 +82,7 @@ business state change
 
 RenderDomain 不是“一 Frame 一个 Domain”。Owner 显式创建和关闭 Domain；Runtime terminal 会使所有 author mutation path inert。失败的 candidate validation/commit 不得留下半提交状态，DOM 永远不是 RenderDomain source。
 
-完整状态使用 `replace`，仅更新现有节点使用 `update`。需要在一次提交里增删、移动节点并更新 attrs、data 或 zIndex 时，使用 `patch({ ops, zIndex? })`。操作按数组顺序读取前一步的结果，整批通过后才提交。首次发布、重连和事件屏障沿用原有规则。见[结构增量与接入示例](../30-development/render-patch.md)。
+完整状态使用 `replace`，仅更新现有节点使用 `update`。需要在一次提交里增删、移动节点并更新 attrs、data 或 zIndex 时，使用 `patch({ ops, zIndex? })`。Subsystem 定义作者侧的 `RenderDomainOperation`，由 RenderManager 校验并转换成协议操作。操作按数字索引顺序读取前一步的结果，整批通过后才提交。首次发布、重连和事件屏障沿用原有规则。见[结构增量与接入示例](../30-development/render-patch.md)和[ADR 0039 提案](../decisions/0039-render-domain-structural-patch.md)。
 
 ## 5. Presentation Events
 

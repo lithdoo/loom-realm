@@ -3,7 +3,7 @@
 > 层级：设计决策记录  
 > 状态：Active  
 > 主要定义：重大架构决策背景、取舍、current-v1 provenance 与 reopen 条件  
-> 最近复核：2026-10-09
+> 最近复核：2026-12-16
 
 ADR 记录“为什么”；Current 可实现事实以 Architecture / Formal Contract / Module / Development 为准。历史 ADR 不得覆盖后续 Accepted correction。
 
@@ -47,6 +47,7 @@ ADR 记录“为什么”；Current 可实现事实以 Architecture / Formal Con
 36. [ADR 0036：Viewport child 独立于 Input（Profile-v2 方案由 ADR0037 修订）](./0036-viewport-state-and-renderer-data-profile-v2.md)
 37. [ADR 0037：首次发布前直接修正 Profile v1，取消 v2 current 路线](./0037-direct-profile-v1-preimplementation-viewport-correction.md)
 38. [ADR 0038：Render Data Runtime 首次发布前同 identity 修正](./0038-render-data-runtime-pre-release-correction.md)
+39. [ADR 0039：RenderDomain 原子结构增量与端点边界（Proposed）](./0039-render-domain-structural-patch.md)
 
 ## Current supersession relationships
 
@@ -116,6 +117,8 @@ ADR0016
 Viewport correction 追加 ADR0036→0037，并由 [Renderer Data Profile v1](../15-contracts/renderer-data-profile-v1.md) 与 [Viewport State v1](../15-contracts/viewport-state-v1.md) formalize。
 
 Render Data Runtime 的 current capacity/failure/generation correction 由 ADR0038 覆盖旧 ADR 中的 capacity-specific wording；原 authority/lifecycle/product-boundary decisions 保持有效。
+
+[ADR 0039](./0039-render-domain-structural-patch.md) 提议扩展 ADR 0035 的作者接口，允许原子结构增量。提案仍待确认，沿用现有 Render Update v1 协议。
 
 ### Content
 

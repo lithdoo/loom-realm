@@ -1,4 +1,4 @@
-import { stageRenderPatch } from "@loomrealm/data";
+import { stageRenderPatch } from "./shared/render-patch.js";
 import type {
   RenderDomainsV1,
   RenderEventV1,
@@ -69,12 +69,6 @@ interface StringDelta {
 interface DataDelta {
   readonly set?: Readonly<Record<string, JsonValue>>;
   readonly remove?: readonly string[];
-}
-
-interface ValidatedNodeUpdate {
-  readonly key: string;
-  readonly attrs?: StringDelta;
-  readonly data?: DataDelta;
 }
 
 function ownDataObject(value: unknown, label: string): asserts value is Record<string, unknown> {
@@ -251,7 +245,7 @@ function validateStateShape(value: unknown): {
   ownDataObject(value, "RenderDomainState");
   exactKeys(value, ["zIndex", "roots"], "RenderDomainState");
   if (!Number.isSafeInteger(value.zIndex)) throw new TypeError("zIndex must be a signed safe integer");
-  const rawRoots = denseArray(value.roots, "roots");
+  const rawRoots = denseArray(value.roots, "roots", item => item);
   const nodes = new Map<string, RenderNode>();
   const locations = new Map<string, NodeLocation>();
   const roots = new Array<RenderNode>(rawRoots.length);
@@ -280,7 +274,7 @@ function validateStateShape(value: unknown): {
     }
     Object.freeze(attrs);
     const data = cloneJsonObject(frame.raw.data, "RenderNode data");
-    const rawChildren = denseArray(frame.raw.children, "RenderNode children");
+    const rawChildren = denseArray(frame.raw.children, "RenderNode children", item => item);
     const children = new Array<RenderNode>(rawChildren.length);
     const node = { key, tag, attrs, data, children } as RenderNode;
     frame.parentChildren[frame.index] = node;
@@ -312,20 +306,25 @@ function validateEventShape(value: unknown): RenderEvent {
   return Object.freeze({ targetKey, name, data });
 }
 
-function denseArray(value: unknown, label: string): readonly unknown[] {
+// Read own data descriptors in wire order. Calling a caller's map, iterator
+// or Array species could bypass validation or change the committed order.
+function denseArray<T>(value: unknown, label: string, convert: (item: unknown, index: number) => T): T[] {
   if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
+  const length = value.length;
   const keys = Reflect.ownKeys(value);
-  if (keys.length !== value.length + 1 || !keys.includes("length")) {
+  if (keys.length !== length + 1 || !keys.includes("length")) {
     throw new TypeError(`${label} must be a dense array`);
   }
-  for (let index = 0; index < value.length; index += 1) {
+  const result: T[] = [];
+  for (let index = 0; index < length; index += 1) {
     const key = String(index);
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
       throw new TypeError(`${label} must be a dense array`);
     }
+    result.push(convert(descriptor.value, index));
   }
-  return value;
+  return result;
 }
 
 function validateDelta(
@@ -334,18 +333,20 @@ function validateDelta(
   label: string,
 ): StringDelta | DataDelta {
   ownDataObject(raw, label);
-  const allowed = new Set(["set", "remove"]);
   for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) throw new TypeError(`${label} has invalid members`);
+    if (key !== "set" && key !== "remove") throw new TypeError(`${label} has invalid members`);
   }
   const setRaw = optionalMember<unknown>(raw, "set", `${label}.set`);
   const removeRaw = optionalMember<unknown>(raw, "remove", `${label}.remove`);
   if (setRaw === undefined && removeRaw === undefined) throw new TypeError(`${label} is empty`);
   let set: Record<string, string> | Record<string, JsonValue> | undefined;
+  let setCount = 0;
   if (setRaw !== undefined) {
     ownDataObject(setRaw, `${label}.set`);
     const copied = Object.create(null) as Record<string, string | JsonValue>;
-    for (const key of Object.keys(setRaw)) {
+    const keys = Object.keys(setRaw);
+    setCount = keys.length;
+    for (const key of keys) {
       if (kind === "attrs") {
         scalarString(key, false, `${label}.set key`);
         copied[key] = scalarString(setRaw[key], true, `${label}.set value`);
@@ -354,32 +355,26 @@ function validateDelta(
         copied[key] = cloneJsonValue(setRaw[key], `${label}.set value`);
       }
     }
-    if (Object.keys(copied).length === 0 && removeRaw === undefined) throw new TypeError(`${label} is empty`);
     set = copied;
   }
-  let remove: string[] | undefined;
-  if (removeRaw !== undefined) {
-    const items = denseArray(removeRaw, `${label}.remove`);
-    if (items.length === 0 && setRaw === undefined) throw new TypeError(`${label} is empty`);
-    remove = items.map((item, index) => scalarString(item, kind === "data", `${label}.remove[${index}]`));
+  if (removeRaw === undefined) {
+    if (!setCount) throw new TypeError(`${label} is empty`);
+    return { set: Object.freeze(set!) };
   }
-  if ((set === undefined || Object.keys(set).length === 0) && (remove === undefined || remove.length === 0)) {
-    throw new TypeError(`${label} is empty`);
-  }
-  const removed = new Set(remove ?? []);
-  if (remove !== undefined && removed.size !== remove.length) throw new TypeError(`${label} remove contains duplicates`);
-  if (set !== undefined) {
-    for (const key of Object.keys(set)) {
-      if (removed.has(key)) throw new TypeError(`${label} set/remove overlap`);
-    }
-  }
-  return {
-    ...(set === undefined ? {} : { set: Object.freeze(set) }),
-    ...(remove === undefined ? {} : { remove: Object.freeze(remove) }),
-  } as StringDelta | DataDelta;
+  const seen = new Set<string>();
+  const remove = denseArray(removeRaw, `${label}.remove`, (item, index) => {
+    const key = scalarString(item, kind === "data", `${label}.remove[${index}]`);
+    if (seen.has(key)) throw new TypeError(`${label} remove contains duplicates`);
+    if (set !== undefined && hasOwn(set, key)) throw new TypeError(`${label} set/remove overlap`);
+    seen.add(key);
+    return key;
+  });
+  if (!setCount && !remove.length) throw new TypeError(`${label} is empty`);
+  Object.freeze(remove);
+  return set === undefined ? { remove } : { set: Object.freeze(set), remove };
 }
 
-function validateNodeUpdate(item: Record<string, unknown>, operation: boolean): ValidatedNodeUpdate {
+function toWireUpdate(item: Record<string, unknown>, operation: boolean): RenderNodeUpdateV1 {
   for (const key of Object.keys(item)) {
     if (key !== "key" && key !== "attrs" && key !== "data" && !(operation && key === "op")) {
       throw new TypeError("RenderNodeUpdate has invalid members");
@@ -391,17 +386,15 @@ function validateNodeUpdate(item: Record<string, unknown>, operation: boolean): 
   if (attrsRaw === undefined && dataRaw === undefined) throw new TypeError("RenderNodeUpdate is empty");
   const attrs = attrsRaw === undefined ? undefined : validateDelta(attrsRaw, "attrs", "attrs") as StringDelta;
   const data = dataRaw === undefined ? undefined : validateDelta(dataRaw, "data", "data") as DataDelta;
-  return {
-    key,
-    ...(attrs === undefined ? {} : { attrs }),
-    ...(data === undefined ? {} : { data }),
-  };
+  if (attrs === undefined) return { op: "update", key, data };
+  if (data === undefined) return { op: "update", key, attrs };
+  return { op: "update", key, attrs, data };
 }
 
-function validateOperation(raw: unknown): RenderPatchOpV1 {
+function toWireOperation(raw: unknown): RenderPatchOpV1 {
   ownDataObject(raw, "Render operation");
   const op = optionalMember(raw, "op", "Render operation.op");
-  if (op === "update") return Object.freeze({ op, ...validateNodeUpdate(raw, true) });
+  if (op === "update") return Object.freeze(toWireUpdate(raw, true));
   if (op === "remove") {
     exactKeys(raw, ["op", "key"], "remove");
     return Object.freeze({ op, key: scalarString(raw.key, false, "remove key") });
@@ -457,7 +450,7 @@ interface MutableNode {
 function applyCow(
   state: RenderDomainState,
   zIndex: number,
-  updates: readonly ValidatedNodeUpdate[],
+  updates: readonly RenderNodeUpdateV1[],
   nodes: ReadonlyMap<string, RenderNode>,
   locations: ReadonlyMap<string, NodeLocation>,
   collectMetrics: boolean,
@@ -543,7 +536,7 @@ function applyCow(
   const nextRoots = rootsCopied ? Object.freeze(roots) : state.roots;
   return {
     state: Object.freeze({ zIndex, roots: nextRoots }),
-    clones: new Map([...clones].map(([key, node]) => [key, node as RenderNode])),
+    clones,
     metrics: collectMetrics ? Object.freeze({
       operations: updates.length,
       pathVisits,
@@ -565,18 +558,6 @@ function applyCow(
       deltaMembershipProbes: deltaMetrics?.membershipProbes ?? 0,
     }) : null,
   };
-}
-
-function toWireOps(nodes: readonly ValidatedNodeUpdate[]): readonly RenderNodeUpdateV1[] {
-  return Object.freeze(nodes.map((node) => {
-    const op: RenderNodeUpdateV1 = {
-      op: "update",
-      key: node.key,
-      ...(node.attrs === undefined ? {} : { attrs: node.attrs }),
-      ...(node.data === undefined ? {} : { data: node.data }),
-    };
-    return op;
-  }));
 }
 
 function isStateWork(work: Work): work is StateWork {
@@ -746,18 +727,17 @@ export class RenderManager {
       if (!Number.isSafeInteger(zIndexRaw)) throw new TypeError("zIndex must be a signed safe integer");
       zIndex = zIndexRaw as number;
     }
-    const nodes: ValidatedNodeUpdate[] = [];
+    let nodes: RenderNodeUpdateV1[] = [];
     if (nodesRaw !== undefined) {
-      const list = denseArray(nodesRaw, "nodes");
       const seen = new Set<string>();
-      for (const item of list) {
+      nodes = denseArray(nodesRaw, "nodes", item => {
         ownDataObject(item, "RenderNodeUpdate");
-        const update = validateNodeUpdate(item, false);
+        const update = toWireUpdate(item, false);
         if (seen.has(update.key)) throw new TypeError("Duplicate RenderNodeUpdate key");
         seen.add(update.key);
         if (!domain.nodes.has(update.key)) throw new TypeError("Updated Render node is missing");
-        nodes.push(update);
-      }
+        return update;
+      });
     }
     const next = applyCow(
       domain.state,
@@ -767,7 +747,7 @@ export class RenderManager {
       domain.locations,
       this.collectUpdateMetrics,
     );
-    const ops = toWireOps(nodes);
+    const ops = Object.freeze(nodes);
     if (next.metrics !== null) {
       const changedDataContainers = nodes.filter((node) => node.data !== undefined).length;
       this.lastUpdate = Object.freeze({
@@ -790,7 +770,7 @@ export class RenderManager {
     exactKeys(raw, hasOwn(raw, "zIndex") ? ["ops", "zIndex"] : ["ops"], "RenderDomainPatch");
     const zIndex = optionalMember<number>(raw, "zIndex", "zIndex");
     if (zIndex !== undefined && !Number.isSafeInteger(zIndex)) throw new TypeError("zIndex must be a signed safe integer");
-    const ops = Object.freeze(denseArray(raw.ops, "ops").map(validateOperation));
+    const ops = Object.freeze(denseArray(raw.ops, "ops", toWireOperation));
     if (!ops.length && zIndex === undefined) throw new TypeError("RenderDomainPatch is empty");
     const next = stageRenderPatch(domain.state.roots, domain, domain.consumedKeys, ops, message => {
       throw new TypeError(message);

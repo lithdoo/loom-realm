@@ -1,4 +1,4 @@
-import type { RenderEventV1, RenderNodeV1, RenderPatchOpV1 } from "@loomrealm/data";
+import type { RenderEventV1, RenderNodeV1 } from "@loomrealm/data";
 import type { JsonValue } from "@loomrealm/wire";
 
 export type RenderNode = RenderNodeV1;
@@ -35,9 +35,20 @@ export interface RenderDomainUpdate {
   readonly nodes?: readonly RenderNodeUpdate[];
 }
 
+interface RenderDestination {
+  readonly parentKey: string | null;
+  readonly beforeKey: string | null;
+}
+
+export type RenderDomainOperation =
+  | (RenderDestination & { readonly op: "insert"; readonly node: RenderNode })
+  | (RenderDestination & { readonly op: "move"; readonly key: string })
+  | { readonly op: "remove"; readonly key: string }
+  | (RenderNodeUpdate & { readonly op: "update" });
+
 export interface RenderDomainPatch {
   readonly zIndex?: number;
-  readonly ops: readonly RenderPatchOpV1[];
+  readonly ops: readonly RenderDomainOperation[];
 }
 
 export interface RenderDomain {

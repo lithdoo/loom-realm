@@ -1,4 +1,4 @@
-import { stageRenderPatch } from "@loomrealm/data";
+import { stageRenderPatch } from "./shared/render-patch.js";
 import type {
   DataInboundDisposition,
   RenderDomainsV1,

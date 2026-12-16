@@ -754,6 +754,69 @@ test("invalid patch rolls back keys, index, queue and zIndex even after insert, 
   assert.throws(() => domain.patch({ ops: [insert] }), /closed/);
 });
 
+test("patch validates and detaches by index even when caller arrays override map and species", async () => {
+  class CallerArray extends Array {
+    map() { return [...this]; }
+    static get [Symbol.species]() { assert.fail("caller species must not run"); }
+  }
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([]));
+  const current = peer();
+  manager.setDataPeer(current);
+  await settle();
+  const birth = node("a", [], "sprite", {}, { nested: { x: 1 } });
+  const insert = { op: "insert", parentKey: null, beforeKey: null, node: birth };
+  assert.throws(() => domain.patch({ ops: new CallerArray({ ...insert, extra: 1 }) }), TypeError);
+  assert.equal(current.messages.length, 2);
+  const value = { n: 2 };
+  const ops = new CallerArray(insert, { op: "update", key: "a", data: { set: { value } } });
+  domain.patch({ ops });
+  ops.length = 0;
+  birth.data.nested.x = 99;
+  value.n = 99;
+  await settle();
+  const sent = current.messages[2];
+  assert.equal(sent.revision, 2);
+  assert.equal(Object.getPrototypeOf(sent.ops), Array.prototype);
+  assert.equal(sent.ops[0].node.data.nested.x, 1);
+  assert.equal(sent.ops[1].data.set.value.n, 2);
+  const committed = manager.snapshotForQualification().domains[0].state.roots[0];
+  assert.equal(committed.data.nested.x, 1);
+  assert.equal(committed.data.value.n, 2);
+});
+
+test("caller array hooks cannot skip updates or change delta removal membership", () => {
+  class UntrustedList extends Array {
+    static get [Symbol.species]() { assert.fail("caller species must not run"); }
+    *[Symbol.iterator]() { /* empty iteration must not hide indexed values */ }
+  }
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([node("a", [], "sprite", { x: "1" }, { n: 1 })]));
+  const before = manager.snapshotForQualification();
+  assert.throws(() => domain.update({ nodes: new UntrustedList({ key: "absent", data: { set: { n: 2 } } }) }), TypeError);
+  assert.throws(() => domain.patch({ ops: [{ op: "update", key: "a", data: { remove: new UntrustedList("missing") } }] }), TypeError);
+  assert.deepEqual(manager.snapshotForQualification(), before);
+  domain.update({ nodes: new UntrustedList({ key: "a", attrs: { remove: new UntrustedList("x") } }) });
+  domain.patch({ ops: new UntrustedList({ op: "update", key: "a", data: { remove: new UntrustedList("n") } }) });
+  const result = manager.snapshotForQualification().domains[0].state.roots[0];
+  assert.deepEqual(Object.keys(result.attrs), []);
+  assert.deepEqual(Object.keys(result.data), []);
+});
+
+test("patch and update enforce nonempty, disjoint deltas with unique removals", () => {
+  const manager = new RenderManager();
+  const domain = manager.createDomain(state([node("a", [], "sprite", { x: "1" }, { x: 1 })]));
+  const before = manager.snapshotForQualification();
+  for (const field of ["attrs", "data"]) {
+    for (const delta of [{ set: {}, remove: [] }, { remove: ["x", "x"] }, { set: { x: "2" }, remove: ["x"] }]) {
+      const edit = { key: "a", [field]: delta };
+      assert.throws(() => domain.update({ nodes: [edit] }), TypeError);
+      assert.throws(() => domain.patch({ ops: [{ op: "update", ...edit }] }), TypeError);
+    }
+  }
+  assert.deepEqual(manager.snapshotForQualification(), before);
+});
+
 test("before baseline a structural batch folds into a snapshot and cannot cross an event", async () => {
   const manager = new RenderManager();
   const domain = manager.createDomain(state([]));

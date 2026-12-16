@@ -97,7 +97,8 @@ The author-facing Domain supports `replace`, `update`, `patch`, `emit` and `clos
 Durable rules:
 
 - `replace` supplies a complete candidate. `patch` explicitly orders insert, remove, move and update within one candidate and can include zIndex.
-- Author validation detaches inserted subtrees and delta values. The shared semantic step stages edits to the current node and location indexes. Commit consumes removed keys and installs the candidate only after every operation succeeds.
+- RenderManager converts author-owned `RenderDomainOperation` inputs to protocol operations. It reads dense arrays by indexed data descriptor into ordinary arrays, ignoring caller-defined iteration, array methods and species. Validation detaches inserted subtrees and delta values.
+- Subsystem and Renderer each compile the shared candidate builder into a private module. The builder returns edits to the current node and location indexes. Each endpoint consumes removed keys and installs its candidate only after every operation succeeds.
 - Pending snapshots may absorb state changes until an event barrier. A fresh carrier always receives the registry and the latest complete state. An established carrier can publish a mixed batch in one revision.
 - existing-node `update` only mutates already current nodes and preserves Render Update v1 semantics;
 - deterministic validation/capacity failure occurs before mutating the current Domain candidate;

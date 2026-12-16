@@ -7,7 +7,10 @@ import { encodeForRole, decodeForRole } from "../packages/data/dist/profile-code
 
 const samples = Number(process.argv[2] ?? 40);
 assert(Number.isSafeInteger(samples) && samples > 0);
-const warmup = 5;
+// A longer run can isolate steady-state patch cost without serializing
+// thousands of full snapshots between the incremental measurements.
+const incrementalOnly = process.argv.includes("--incremental-only");
+const warmup = incrementalOnly ? 250 : 5;
 const node = (key, children = [], data = {}, attrs = {}) => ({ key, tag: "lr-item", attrs, data, children });
 const terrain = node("terrain", Array.from({ length: 256 }, (_, i) =>
   node("tile" + i, [], { atlas: Array.from({ length: 16 }, (_, j) => ({ j, region: "x".repeat(270) })) })));
@@ -87,9 +90,9 @@ async function run(mode, workload) {
   console.log(JSON.stringify({ mode, workload, bytesP50: percentile(sizes, .5),
     msP50: percentile(times, .5), msP95: percentile(times, .95), reused, samples }));
 }
-console.log({ node: process.version, cpu: cpus()[0].model, samples, warmup });
+console.log({ node: process.version, cpu: cpus()[0].model, samples, warmup, incrementalOnly });
 for (const workload of ["structure", "mixed", "update"]) {
-  if (workload !== "update") await run("replace", workload);
+  if (!incrementalOnly && workload !== "update") await run("replace", workload);
   await run("store-only", workload);
   await run(workload === "update" ? "update" : "patch", workload);
 }

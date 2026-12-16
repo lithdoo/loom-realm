@@ -10,7 +10,7 @@ The package exports the author-facing root API and the trusted `host` entry poin
 
 ## Ordered render patches
 
-Use `domain.update({ nodes })` for existing nodes and `domain.replace(state)` for complete scenes. A `RenderDomainPatch` can combine tree edits, attribute and data deltas, and an optional signed safe-integer `zIndex` in one synchronous local commit.
+Use `domain.update({ nodes })` for existing nodes and `domain.replace(state)` for complete scenes. A `RenderDomainPatch` can combine tree edits, attribute and data deltas, and an optional signed safe-integer `zIndex` in one synchronous local commit. Import both `RenderDomainPatch` and its operation type `RenderDomainOperation` from `@loomrealm/subsystem`. Arrays are read in numeric index order.
 
 ```ts
 domain.patch({

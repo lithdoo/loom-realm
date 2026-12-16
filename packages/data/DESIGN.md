@@ -13,4 +13,4 @@ Each peer validates its trusted binding before claiming a reader, owns one order
 
 Presentation Event is Frame-targeted transient delivery, not restored Framework User Input. This package exports no Keyboard/Pointer/Gamepad payload, Input Interest, retained State, or reset capability. Device protocols remain business-owned.
 
-`stageRenderPatch` is a stateless helper for the two Render endpoints. The caller supplies an immutable tree, its current node and location indexes, consumed keys, shape-validated operations with detached immutable payloads, and a semantic failure handler. The result contains new roots, **only the changed index entries**, and removed keys. Each endpoint owns its commit and error classification. The helper holds no domain, carrier or revision state. The profile and wire representation are unchanged.
+Data checks the closed Render message shape and direction. The Subsystem and Renderer endpoints own tree edits, identity history, revision continuity and commit decisions. Tree staging and index types stay private to those endpoints.

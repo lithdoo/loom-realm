@@ -1,5 +1,5 @@
 import type { JsonValue } from "@loomrealm/wire";
-import type { RenderNodeV1, RenderPatchOpV1 } from "./model.js";
+import type { RenderNodeV1, RenderPatchOpV1 } from "@loomrealm/data";
 
 interface Location {
   readonly parentKey: string | null;
