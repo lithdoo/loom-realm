@@ -6,6 +6,13 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.3 - 2026-12-16
+
+- `RenderDomain.patch` applies ordered inserts, removals, moves and attribute or data changes in one local commit. Import `RenderDomainPatch` and `RenderDomainOperation` from `@loomrealm/subsystem`. Custom implementations and test doubles of `RenderDomain` need to implement `patch`.
+- Render inputs are copied in numeric index order. Custom array methods and iterators cannot bypass validation or reorder the replica. Existing `replace` and `update` calls and the wire protocol remain compatible.
+- Subsystem and Renderer reuse unchanged branches during structural edits. Web projection skips unchanged subtrees where ordering and domain metadata permit.
+- The PWA installation limits increased to 16,384 entries and 512 MiB total. The per-object limit remains 64 MiB.
+
 ## 0.1.0-beta.2 - 2026-12-15
 
 - WebProjector now skips unchanged immutable Render Store branches during attribute and data updates. Structural, ordering, authority and generation changes retain full reconciliation, as do unrecognized root arrays. Public entry points and event and data protocols are unchanged.

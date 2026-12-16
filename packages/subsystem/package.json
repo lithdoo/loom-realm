@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/subsystem",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "type": "module",
   "description": "Platform-neutral LoomRealm Subsystem author SDK and trusted host integration.",
   "main": "./dist/index.js",
@@ -27,16 +27,16 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/data": "0.1.0-beta.2",
-    "@loomrealm/fsdb": "0.1.0-beta.2",
-    "@loomrealm/platform-ports": "0.1.0-beta.2",
-    "@loomrealm/shared-state": "0.1.0-beta.2",
-    "@loomrealm/session-events": "0.1.0-beta.2",
-    "@loomrealm/runtime-control": "0.1.0-beta.2",
-    "@loomrealm/wire": "0.1.0-beta.2"
+    "@loomrealm/data": "0.1.0-beta.3",
+    "@loomrealm/fsdb": "0.1.0-beta.3",
+    "@loomrealm/platform-ports": "0.1.0-beta.3",
+    "@loomrealm/shared-state": "0.1.0-beta.3",
+    "@loomrealm/session-events": "0.1.0-beta.3",
+    "@loomrealm/runtime-control": "0.1.0-beta.3",
+    "@loomrealm/wire": "0.1.0-beta.3"
   },
   "devDependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.2",
+    "@loomrealm/foundation": "0.1.0-beta.3",
     "typescript": "^5.5.0"
   },
   "engines": {
