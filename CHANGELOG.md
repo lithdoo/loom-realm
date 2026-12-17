@@ -6,6 +6,12 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.5 - 2026-12-17
+
+- The PWA Service Worker now batches concurrent Content lookups and reads only the required index buckets. It reuses a bounded set of OPFS directory handles and verifies each response against the stored length and SHA-256 digest.
+- The new installation layout requires an online reinstall. Rebuild the entire PWA with its Service Worker and increase the release number for sealed products. Older local snapshots cannot be used for offline startup or rollback across this upgrade. Previous installations can still occupy storage.
+- Bundle inputs, Content URLs and launcher APIs are unchanged. The PWA composition is distributed separately from the npm packages.
+
 ## 0.1.0-beta.4 - 2026-12-17
 
 - The generic PWA builder now exports `finalizeOfflineRelease({ product, release, assets })`. Call it after writing the product shell to enable experimental offline cold starts. The builder and browser composition live in `apps/pwa` in the source repository.
