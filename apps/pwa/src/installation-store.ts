@@ -20,6 +20,7 @@ export type StoredContentIndexEntry =
 export interface StoredExecutableIndexEntry extends PwaExecutableIndexEntryV1, StoredObjectRef {}
 
 export interface PwaInstallationRecord {
+  readonly sourceV1?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
   readonly installationId: string;
   readonly generation: string;
   readonly state: PwaInstallationState;

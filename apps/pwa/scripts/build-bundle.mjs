@@ -1,3 +1,5 @@
+import { buildReceipt } from "./finalize-offline-release.mjs";
+export { finalizeOfflineRelease } from "./finalize-offline-release.mjs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +15,7 @@ const entries = Object.freeze([
   { input: join(sourceRoot, "bundle-window-entry.ts"), output: "window.js" },
   { input: join(sourceRoot, "session-worker-entry.ts"), output: "session-worker.js" },
   { input: join(sourceRoot, "worker-runner-entry.ts"), output: "worker-runner.js" },
-  { input: join(sourceRoot, "service-worker.ts"), output: "service-worker.js" },
+  { input: join(sourceRoot, "bundle-service-worker-entry.ts"), output: "service-worker.js" },
 ]);
 
 function requireString(value, label) {
@@ -33,6 +35,7 @@ function validBase64(value) {
 
 export function validatePwaBundlePayload(value) {
   if (!isObject(value) || value.formatVersion !== 1) throw new TypeError("PWA bundle formatVersion must be 1");
+  if (Object.hasOwn(value, "bundleId")) throw new TypeError("Reserved bundleId");
   requireString(value.gameEntryText, "gameEntryText");
   requireString(value.launchManifestText, "launchManifestText");
   try {
@@ -145,6 +148,7 @@ export async function buildPwaBundle(options) {
     "utf8",
   );
   const definitions = Object.freeze({
+    __LOOMREALM_BUNDLE__: "true",
     __LOOMREALM_GAME_COMMON_CONTROLS_SOURCE__: JSON.stringify(commonControlsSource),
   });
   const generation = await deriveProductGeneration(entries, root, definitions);
@@ -169,7 +173,8 @@ export async function buildPwaBundle(options) {
     appId: options.appId,
     basePath: options.basePath,
   }) + "\n", "utf8");
-  return Object.freeze({ appId: options.appId, basePath: options.basePath, bundleId, generation, outputDir: options.outputDir });
+  const product = { appId: options.appId, basePath: options.basePath, bundleId, generation, outputDir: options.outputDir };
+  return Object.freeze({ ...product, receipt: await buildReceipt(product) });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

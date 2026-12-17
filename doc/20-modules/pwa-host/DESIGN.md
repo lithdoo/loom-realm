@@ -8,6 +8,8 @@
 
 本文描述当前 PWA physical composition。历史 M16/M17 plans 与 qualification ledger 只作 provenance；current status 由代码、tests 和同 SHA qualification 决定。
 
+> 非规范性说明　[离线冷启动实验](./offline-cold-start.md#implementation)在产品 bundle 的 SW 增加精确范围的启动资源交付，Window 负责校验安装和确认首个有效投影。该扩展待 ADR 0040 审议，不改变以下冻结职责和资格结论。
+
 ## 1. Frozen Topology
 
 ```text

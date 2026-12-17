@@ -1,3 +1,4 @@
+import { pwaPath } from "./base-path.js";
 import { canonicalDatabasePath, contentLogicalSegment } from "@loomrealm/fsdb/names";
 import {
   getInstallation,
@@ -106,7 +107,7 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 
 async function completeInstallation(installationId: string): Promise<PwaInstallationRecord | Response> {
   const installation = await getInstallation(installationId);
-  if (installation === null) return problem(404, "INSTALLATION_NOT_FOUND");
+  if (installation === null || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
   if (installation.state !== "complete") return problem(409, "INSTALLATION_INCOMPLETE");
   return installation;
 }

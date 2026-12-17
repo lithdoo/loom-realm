@@ -156,6 +156,8 @@ SessionEventHub MAY later split into dedicated process without changing author/p
 
 ### PWA
 
+> 非规范性说明　[离线冷启动实验](../20-modules/pwa-host/offline-cold-start.md#implementation)在产品 bundle 的 SW 增加精确范围的启动资源交付，Window 负责校验安装和确认首个有效投影。该扩展待 ADR 0040 审议，不改变以下冻结职责和资格结论。
+
 ```text
 Window
     Renderer / Viewport / Presentation

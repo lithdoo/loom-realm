@@ -1,3 +1,4 @@
+import { discardIfIdle, indexHash, maintenance as INSTALLATION_LOCK, revoke, scope, type InstallationSource } from "./offline-store.js";
 import { parseGameEntryV1 } from "@loomrealm/game-package";
 import {
   PwaLauncherError,
@@ -158,15 +159,13 @@ export async function inspectInstallationStorage(requiredBytes = 0): Promise<Ins
 
 // Shared across product scopes and tabs on this origin. Installs may proceed in
 // parallel; maintenance waits until every installer has published or rolled back.
-const INSTALLATION_LOCK = "loomrealm-pwa-installations-v1:maintenance";
-
-async function installPwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
+export async function installPwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal, source?: InstallationSource): Promise<PwaInstallationRecord> {
   if (signal?.aborted) throw signal.reason;
   return navigator.locks.request(INSTALLATION_LOCK, { mode: "shared", ...(signal ? { signal } : {}) },
-    () => writePwaBundleRecord(bundle, signal));
+    () => writePwaBundleRecord(bundle, signal, source));
 }
 
-async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal): Promise<PwaInstallationRecord> {
+async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: AbortSignal, source?: InstallationSource): Promise<PwaInstallationRecord> {
   if (signal?.aborted) throw signal.reason;
   const value = exact(bundle, ["formatVersion", "gameEntryText", "launchManifestText", "content", "executables"], "PWA installation bundle");
   if (
@@ -254,7 +253,9 @@ async function writePwaBundleRecord(bundle: PwaInstallationBundleV1, signal?: Ab
       if (signal?.aborted) throw signal.reason;
     }
     const executableIndex = graph.map((entry) => Object.freeze({ ...entry, ...storedExecutable.get(entry.logicalModule)! }));
-    const complete: PwaInstallationRecord = Object.freeze({ ...staging, state: "complete", gameEntry, launchManifest, contentIndex: Object.freeze(contentIndex), executableIndex: Object.freeze(executableIndex) });
+    const publication: PwaInstallationRecord = Object.freeze({ ...staging, state: "complete", gameEntry, launchManifest, contentIndex: Object.freeze(contentIndex), executableIndex: Object.freeze(executableIndex) });
+    const complete = source ? { ...publication, sourceV1: { ...source, indexHash: await indexHash(publication) } } : publication;
+    signal?.throwIfAborted();
     await publishInstallation(complete);
     return complete;
   } catch (cause) {
@@ -286,7 +287,7 @@ function contentIndexKeepsDatabaseIdentity(record: PwaInstallationRecord): boole
 export async function reusablePwaInstallation(installationId: string | null | undefined): Promise<PwaInstallationRecord | null> {
   if (typeof installationId !== "string" || installationId.length === 0) return null;
   const existing = await getInstallation(installationId);
-  if (existing?.state === "complete" && contentIndexKeepsDatabaseIdentity(existing)) return existing;
+  if (existing?.state === "complete" && !existing.sourceV1 && contentIndexKeepsDatabaseIdentity(existing)) return existing;
   return null;
 }
 
@@ -295,7 +296,7 @@ export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInst
   if (existing) return existing;
   if (knownInstallationId) {
     const stale = await getInstallation(knownInstallationId);
-    if (stale?.state === "complete") await markInstallationInvalid(stale.installationId, stale.generation, stale.rootId);
+    if (stale?.state === "complete" && !stale.sourceV1) await markInstallationInvalid(stale.installationId, stale.generation, stale.rootId);
   }
   return installPwaBundleRecord(bundle);
 }
@@ -310,9 +311,10 @@ async function collectUnpublishedInstallations(): Promise<number> {
     if (installation.state !== "staging" && installation.state !== "invalid") continue;
     // Delete physical state first. If that fails, the non-publishable record
     // remains as a durable retry pointer instead of creating an anonymous leak.
-    await removeInstallationObjects(installation.rootId);
-    await removeInstallationRecord(installation.installationId);
-    count += 1;
+    if (await discardIfIdle(installation, async () => {
+      await removeInstallationObjects(installation.rootId);
+      await removeInstallationRecord(installation.installationId);
+    })) count += 1;
   }
   return count;
 }
@@ -322,8 +324,13 @@ export async function uninstallPwaInstallation(installationId: string): Promise<
 }
 
 async function removePwaInstallation(installationId: string): Promise<void> {
+  const source = (await getInstallation(installationId))?.sourceV1;
+  if (source && source.scope !== scope) throw Error("Installation belongs to another product");
+  if (source) await revoke(installationId);
   const retired = await retireInstallation(installationId);
   if (retired === null) return;
-  await removeInstallationObjects(retired.rootId);
-  await removeInstallationRecord(installationId);
+  await discardIfIdle(retired, async () => {
+    await removeInstallationObjects(retired.rootId);
+    await removeInstallationRecord(installationId);
+  });
 }

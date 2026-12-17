@@ -1,3 +1,5 @@
+declare const __LOOMREALM_SW_GENERATION__: string;
+declare const __LOOMREALM_BUNDLE__: boolean;
 import { preparePwaGame } from "@loomrealm/game-launcher-pwa";
 import { runMain } from "@loomrealm/main";
 import { createSharedStateAuthority } from "@loomrealm/shared-state";
@@ -34,6 +36,7 @@ async function start(raw: unknown): Promise<void> {
   const runtimeResponse = await fetch(pwaPath("/_lr/internal/runtime-info"), { cache: "no-store" });
   if (!runtimeResponse.ok) throw new Error("Service Worker runtime-info unavailable");
   const runtimeInfo = parsePwaRuntimeInfoV1(await runtimeResponse.json());
+  if (__LOOMREALM_BUNDLE__ && runtimeInfo.generation !== __LOOMREALM_SW_GENERATION__) throw Error("PWA worker build mismatch");
   if (!sameServiceWorkerGeneration(runtimeInfo, bootstrap.expectedServiceWorker)) throw new Error("Service Worker generation mismatch before PREPARE");
   const prepared = await preparePwaGame({ installationId: bootstrap.installationId }, {
     expectedServiceWorker: bootstrap.expectedServiceWorker,
@@ -43,6 +46,8 @@ async function start(raw: unknown): Promise<void> {
     async openPublishedInstallation(installationId) {
       const installation = await getInstallation(installationId);
       if (installation === null || installation.state !== "complete") throw new Error("INSTALLATION_NOT_COMPLETE");
+      if (installation.sourceV1 && (installation.sourceV1.scope !== pwaPath("/") ||
+          installation.sourceV1.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
       const [gameEntryText, launchManifestText] = await Promise.all([
         verifiedText(installation.rootId, installation.gameEntry),
         verifiedText(installation.rootId, installation.launchManifest),

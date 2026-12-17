@@ -15,7 +15,7 @@ function options(entry, outfile, generation, absWorkingDir, write, definitions =
     target: "chrome140",
     sourcemap: false,
     write,
-    define: { __LOOMREALM_SW_GENERATION__: JSON.stringify(generation), ...definitions },
+    define: { __LOOMREALM_BUNDLE__: "false", __LOOMREALM_SW_GENERATION__: JSON.stringify(generation), ...definitions },
   };
 }
 

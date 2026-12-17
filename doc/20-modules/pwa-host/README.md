@@ -16,3 +16,7 @@ service-worker.ts
 ```
 
 现有 root commands `build:m16/test:m16/build:m17/test:m17/test:pwa` 作为历史命名的 CI interface 保留；它们不再定义 Current 文档阶段。Repository-pinned Playwright Chromium 是 v1 mandatory browser qualification target。任何影响 frozen topology、authority、bootstrap、installation source、Content auth seam 或 browser target 的新 subject 必须按资格规则重新验证。
+
+## 实验性离线交付
+
+[离线冷启动设计与复核](./offline-cold-start.md)（已实现，待审）保留最小化构建和消费方自定义外壳，仅新增 `finalizeOfflineRelease` 一个公开扩展。运行时复用 `installation-launch.json` 识别交付方式，不探测 `generation.json`。决策背景见 [ADR 0040](../../decisions/0040-pwa-offline-cold-start.md)。独立的生产构建冷启动用例已纳入 M17，覆盖边界见[实现核对](./offline-cold-start.md#implementation)。

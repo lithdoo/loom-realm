@@ -54,3 +54,24 @@ npm run build:bundle -w @loomrealm/pwa -- \
 The artifact is written to `apps/pwa/dist/staging/pwa/<app-id>/`. The builder validates the manifests, executable module identities, `databasePath`, full Content identities (`databasePath + kind + namespace + key`) and base64 bodies. The same local name in two databases is kept. A repeated full identity is rejected. Its content-addressed bundle ID covers the PWA shell generation and the complete supplied payload, so a content-only game update also creates a new installation identity.
 
 PokeMan is an external consumer of this generic artifact contract. This repository does not ship a PokeMan-specific staging path or product entry.
+
+## 可选的离线冷启动交付
+
+实验性功能，见[设计与验证范围](../../doc/20-modules/pwa-host/offline-cold-start.md#implementation)及 [ADR 0040](../../doc/decisions/0040-pwa-offline-cold-start.md)。通用构建保持最小文件集。消费项目需要离线启动时，在完成自有 HTML、脚本、manifest、图标等文件后调用一次封版函数。
+
+```js
+import { buildPwaBundle, finalizeOfflineRelease } from "./scripts/build-bundle.mjs";
+
+const product = await buildPwaBundle({ bundlePath, outputDir, appId, basePath });
+await writeShell(outputDir); // 消费项目提供。沿用默认首页时省略。
+await finalizeOfflineRelease({
+  product,
+  release: 12,
+  assets: ["bootstrap.js", "manifest.json", "icons/icon-192.png?v=12", "icons/icon-512.png?v=12"],
+});
+```
+
+- `product` 原样传递，也可用 CLI 最后一行的 JSON。仅默认首页传 `assets: []`。框架自动纳入最终首页及 Window、Session、Runner 脚本，所有其他必需静态依赖按真实相对 URL 列出。没有运行时开关或业务就绪回调。
+- 每个 scope 的 `release` 为单调递增的正安全整数。外壳或内容变化及回滚都用更高序号。封版仅原子替换 `installation-launch.json`。一次构建目录只允许一个发布者写入，失败时停止发布，勿部署未封版的中间目录。
+- 同源 HTTPS 或本机可信环境，以真实 MIME、静态 200 和无跳转方式部署。保留 JSON 原始字节，launch 与外壳不得使用 `private` / `no-store`，只允许按内容编码变化。普通交付也要求 launch 正常可读。受控启动不请求 `generation.json`。
+- 首次必须联网安装并成功投影。运行时换代会改变包身份，需预留完整下载和双版本空间。只改外壳时可复用同一安装。离线恢复依赖 SW、Cache Storage、IndexedDB 和 OPFS 仍可用。换代下载完成后需关闭旧窗口，首次离线试运行须主动确认。

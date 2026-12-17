@@ -48,6 +48,7 @@ ADR 记录“为什么”；Current 可实现事实以 Architecture / Formal Con
 37. [ADR 0037：首次发布前直接修正 Profile v1，取消 v2 current 路线](./0037-direct-profile-v1-preimplementation-viewport-correction.md)
 38. [ADR 0038：Render Data Runtime 首次发布前同 identity 修正](./0038-render-data-runtime-pre-release-correction.md)
 39. [ADR 0039：RenderDomain 原子结构增量与端点边界（Proposed）](./0039-render-domain-structural-patch.md)
+40. [ADR 0040：PWA 离线冷启动与发布版本选择（Proposed）](./0040-pwa-offline-cold-start.md)
 
 ## Current supersession relationships
 

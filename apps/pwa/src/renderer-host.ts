@@ -192,7 +192,7 @@ export interface PwaRendererHost {
   close(): void;
 }
 
-export async function createPwaRendererHost(installationId: string, presentation: unknown, signal: AbortSignal): Promise<PwaRendererHost> {
+export async function createPwaRendererHost(installationId: string, presentation: unknown, signal: AbortSignal, onProjection?: (valid: boolean) => void): Promise<PwaRendererHost> {
   if (documentBootstrapFailure !== null) {
     throw new Error("PWA presentation bootstrap previously failed in this document", { cause: documentBootstrapFailure });
   }
@@ -258,8 +258,35 @@ export async function createPwaRendererHost(installationId: string, presentation
     throw cause;
   }
   const resourceClient = createPwaRendererResourceClient(installationId, signal);
-  const projector = new WebProjector({ document, resourceClient, reportFailure: (cause) => { console.error("LoomRealm presentation failed", cause); document.documentElement.dataset.loomrealmPresentation = "failed"; document.documentElement.dataset.loomrealmPresentationError = cause instanceof Error ? cause.message : String(cause); } });
-  const detach = attachRendererPresentation(holder, projector);
+  let failed = false;
+  let controlInstalled = false;
+  let projected = false;
+  let projecting = 0;
+  const notify = () => onProjection?.(controlInstalled && !!holder.current() && projected && !failed && !signal.aborted);
+  const projector = new WebProjector({
+    document, resourceClient,
+    reportFailure(cause) {
+      failed = true;
+      notify();
+      console.error("LoomRealm presentation failed", cause);
+      document.documentElement.dataset.loomrealmPresentation = "failed";
+      document.documentElement.dataset.loomrealmPresentationError = cause instanceof Error ? cause.message : String(cause);
+    },
+  });
+  const detach = attachRendererPresentation(holder, onProjection ? {
+    reevaluate(source, emit) {
+      projecting++;
+      try { projector.reevaluate(source, emit); }
+      catch (cause) { failed = true; throw cause; }
+      finally {
+        if (--projecting === 0) {
+          projected = !!source.read()?.subsystems.some(s => s.eligible && s.domains.some(d => d.roots.length > 0));
+          notify();
+        }
+      }
+    },
+    deliverRenderEvent(event) { projector.deliverRenderEvent(event); },
+  } : projector);
   document.documentElement.dataset.loomrealmPresentation = "ready";
   let installed = false;
   let closed = false;
@@ -270,7 +297,7 @@ export async function createPwaRendererHost(installationId: string, presentation
       installed = true;
       const connected = holder.connect({ carrier: createMessagePortCarrier(port), rendererControlToken: token });
       void connected.then(
-        (outcome) => { document.documentElement.dataset.loomrealmRenderer = outcome.kind; },
+        (outcome) => { controlInstalled = outcome.kind === "installed"; notify(); document.documentElement.dataset.loomrealmRenderer = outcome.kind; },
         (cause) => { console.error("PWA Renderer Control failed", cause); document.documentElement.dataset.loomrealmRenderer = "failed"; },
       );
     },

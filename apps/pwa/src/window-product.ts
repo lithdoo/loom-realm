@@ -24,6 +24,8 @@ export interface PwaProductState {
 export interface PwaProductLaunchSelection {
   readonly installationId: string;
   readonly presentation: unknown;
+  readonly release?: number;
+  readonly confirm?: (current: () => boolean) => Promise<void>;
 }
 
 export interface PwaProductControl {
@@ -45,6 +47,9 @@ const state: PwaProductState = {
   failure: null,
 };
 
+type Prepare = (generation: string, signal: AbortSignal) => Promise<PwaProductLaunchSelection>;
+let prepareProduct: Prepare | undefined;
+let preparation: AbortController | undefined;
 let started = false;
 let selectedLaunch: PwaProductLaunchSelection | null = null;
 let current: {
@@ -117,19 +122,32 @@ async function startFreshSession(selection: PwaProductLaunchSelection | null, re
   state.failure = null;
   state.statuses = [];
   document.documentElement.dataset.loomrealmProduct = "starting";
-  const expectedServiceWorker = await serviceWorkerGate();
+  const controller = new AbortController();
+  preparation = controller;
+  const expectedServiceWorker = await serviceWorkerGate({ exactScope: !!prepareProduct });
+  assertCurrentRevision(revision);
+  if (prepareProduct) selection = await prepareProduct(expectedServiceWorker.generation, controller.signal);
   assertCurrentRevision(revision);
   const { installation, presentation } = await selectInstallation(selection);
   assertCurrentRevision(revision);
   const epoch = randomEpoch();
-  const controller = new AbortController();
+  let projected = false, prepared = false, running = false, committing = false;
+  const deadline = performance.now() + 180000;
+  const eligible = () => !!ownedCurrent && current === ownedCurrent && revision === lifecycleRevision &&
+    !controller.signal.aborted && prepared && running && projected && performance.now() < deadline;
+  function tryConfirm() {
+    if (!selection?.confirm || committing || !eligible()) return;
+    committing = true;
+    void selection.confirm(eligible).catch(cause => console.warn("PWA confirmation deferred", cause));
+  }
   let renderer: PwaRendererHost | null = null;
   let bridge: MessageChannel | null = null;
   let worker: Worker | null = null;
   let lifecycle: MessageChannel | null = null;
   let ownedCurrent: typeof current = null;
   try {
-    renderer = await createPwaRendererHost(installation.installationId, presentation, controller.signal);
+    renderer = await createPwaRendererHost(installation.installationId, presentation, controller.signal,
+      selection?.confirm ? valid => { projected = valid; tryConfirm(); } : undefined);
     assertCurrentRevision(revision);
     bridge = new MessageChannel();
     lifecycle = new MessageChannel();
@@ -172,7 +190,9 @@ async function startFreshSession(selection: PwaProductLaunchSelection | null, re
       if (requestId !== null) postBridgeResult(result(requestId, epoch, accepted, errorCode));
     });
     bridge.port1.start();
-    worker = new Worker(new URL("./session-worker.js", import.meta.url), { type: "module", name: `loomrealm-session-${epoch.slice(0, 8)}` });
+    const sessionURL = new URL("./session-worker.js", import.meta.url);
+    if (selection?.release) sessionURL.searchParams.set("lr", String(selection.release));
+    worker = new Worker(sessionURL, { type: "module", name: `loomrealm-session-${epoch.slice(0, 8)}` });
     worker.addEventListener("message", (event: MessageEvent<unknown>) => {
       const value = event.data as Record<string, unknown> | null;
       if (value === null || typeof value !== "object" || value.version !== 1) return;
@@ -181,6 +201,12 @@ async function startFreshSession(selection: PwaProductLaunchSelection | null, re
       if (value.type === "loomrealm.pwa.session-status") {
         if (value.sessionEpoch !== undefined && value.sessionEpoch !== epoch) return;
         state.statuses.push(value);
+        if (value.sessionEpoch === epoch) {
+          if (value.status === "prepared") prepared = true;
+          if (value.status === "main-started") running = true;
+          if (["closed", "settled", "failed"].includes(String(value.status))) running = false;
+          tryConfirm();
+        }
         if (value.status === "failed") {
           state.failure = typeof value.detail === "string" ? value.detail : "Session failed";
           document.documentElement.dataset.loomrealmProduct = "failed";
@@ -233,9 +259,14 @@ async function startFreshSession(selection: PwaProductLaunchSelection | null, re
 }
 
 function queueFreshSession(selection: PwaProductLaunchSelection | null): Promise<void> {
+  if (!current) preparation?.abort();
   const revision = ++lifecycleRevision;
   const start = () => startFreshSession(selection, revision);
-  transitioning = transitioning.then(start, start);
+  transitioning = transitioning.then(start, start).catch(error => {
+    if (revision !== lifecycleRevision) throw new StaleWindowLaunch();
+    preparation?.abort();
+    throw error;
+  });
   return transitioning;
 }
 
@@ -272,28 +303,40 @@ async function stopCurrent(): Promise<void> {
 function fail(cause: unknown): void {
   if (cause instanceof StaleWindowLaunch) return;
   state.failure = cause instanceof Error ? cause.message : String(cause);
+  if (prepareProduct) {
+    console.warn("PWA startup stopped", state.failure);
+    const retry = document.createElement("a");
+    retry.href = new URL(".", import.meta.url).href;
+    retry.textContent = "联网重试";
+    const local = document.createElement("a");
+    local.href = retry.href + "?lr-local=1";
+    local.textContent = "使用已验证版本";
+    document.body.append(retry, " ", local);
+  }
   document.documentElement.dataset.loomrealmProduct = "failed";
 }
 
-export function startPwaProduct(prepare?: () => Promise<PwaProductLaunchSelection>): PwaProductControl {
+export function startPwaProduct(prepare?: Prepare): PwaProductControl {
   if (started) throw new Error("PWA product already started");
   started = true;
+  prepareProduct = prepare;
+  if (prepare && "serviceWorker" in navigator) navigator.serviceWorker.addEventListener("controllerchange", () => {
+    lifecycleRevision++;
+    preparation?.abort();
+    void stopCurrent().catch(console.error);
+    fail(Error("Service Worker changed. Reopen this product."));
+  });
   window.__loomrealmPwa = state;
   document.addEventListener("visibilitychange", publishPhysicalLifecycle);
   window.addEventListener("pagehide", () => {
     lifecycleRevision += 1;
+    preparation?.abort();
     void stopCurrent().catch((cause) => console.error("PWA pagehide cleanup failed", cause));
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) void queueFreshSession(selectedLaunch).catch(fail);
   });
-  const boot = prepare === undefined
-    ? queueFreshSession(selectedLaunch)
-    : prepare().then((selection) => {
-      selectedLaunch = selection;
-      return queueFreshSession(selection);
-    });
-  void boot.catch(fail);
+  void queueFreshSession(selectedLaunch).catch(fail);
   return Object.freeze({
     state,
     async restart(selection?: PwaProductLaunchSelection) {

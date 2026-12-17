@@ -1,3 +1,4 @@
+import { pwaPath } from "./base-path.js";
 import {
   getInstallation,
   markInstallationInvalid,
@@ -28,7 +29,7 @@ export async function realizeExecutableRequest(request: Request, url: URL, parts
   if (installationId === null || logicalParts.length === 0 || logicalParts.some((value) => value === null)) return problem(400, "SUBSYSTEM_MODULE_INVALID");
   const logicalModule = (logicalParts as string[]).join("/");
   const installation = await getInstallation(installationId);
-  if (installation === null) return problem(404, "INSTALLATION_NOT_FOUND");
+  if (installation === null || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
   if (installation.state !== "complete") return problem(409, "INSTALLATION_INCOMPLETE");
   const entry = installation.executableIndex.find((candidate) => candidate.logicalModule === logicalModule);
   if (entry === undefined) return problem(404, "SUBSYSTEM_MODULE_NOT_FOUND");

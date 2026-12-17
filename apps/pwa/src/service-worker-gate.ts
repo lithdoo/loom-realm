@@ -4,6 +4,7 @@ import { parsePwaRuntimeInfoV1, type PwaServiceWorkerGenerationV1 } from "./boot
 const RELOAD_MARKER = "loomrealm-sw-controller-reload-v1";
 
 interface GateWorker {
+  readonly scriptURL?: string;
   readonly state: ServiceWorkerState;
   postMessage(message: unknown, transfer: Transferable[]): void;
   addEventListener(type: "statechange", listener: () => void): void;
@@ -11,6 +12,7 @@ interface GateWorker {
 }
 
 interface GateRegistration {
+  readonly scope?: string;
   readonly installing: GateWorker | null;
   readonly waiting: GateWorker | null;
   readonly active: GateWorker | null;
@@ -29,6 +31,7 @@ interface GateStorage {
 }
 
 export interface ServiceWorkerGateOptions {
+  readonly exactScope?: boolean;
   readonly serviceWorkers?: GateContainer;
   readonly storage?: GateStorage;
   readonly reload?: () => void;
@@ -41,12 +44,14 @@ function browserContainer(): GateContainer {
   if (!("serviceWorker" in navigator)) throw new Error("Service Worker unavailable");
   const container = navigator.serviceWorker;
   const adaptWorker = (worker: ServiceWorker | null): GateWorker | null => worker === null ? null : Object.freeze({
+    scriptURL: worker.scriptURL,
     get state() { return worker.state; },
     postMessage(message: unknown, transfer: Transferable[]) { worker.postMessage(message, transfer); },
     addEventListener(_type: "statechange", listener: () => void) { worker.addEventListener("statechange", listener); },
     removeEventListener(_type: "statechange", listener: () => void) { worker.removeEventListener("statechange", listener); },
   });
   const adaptRegistration = (registration: ServiceWorkerRegistration): GateRegistration => Object.freeze({
+    scope: registration.scope,
     installing: adaptWorker(registration.installing),
     waiting: adaptWorker(registration.waiting),
     active: adaptWorker(registration.active),
@@ -92,7 +97,7 @@ async function waitForFirstControllerEligibility(registration: GateRegistration,
   });
 }
 
-async function handshake(
+export async function handshake(
   controller: GateWorker,
   timeoutMs: number,
   createChannel: () => MessageChannel,
@@ -134,8 +139,14 @@ export async function serviceWorkerGate(options: ServiceWorkerGateOptions = {}):
   const reload = options.reload ?? (() => location.reload());
   // Capture controller identity before any await. The current document owns
   // that controller even if controllerchange fires while the gate is running.
-  const controller = serviceWorkers.controller;
-  const existing = controller === null ? undefined : await serviceWorkers.getRegistration?.();
+  let controller = serviceWorkers.controller;
+  const expected = !options.exactScope ? undefined : new URL(pwaPath("/"), location.origin).href;
+  const marker = expected ? RELOAD_MARKER + ":" + expected : RELOAD_MARKER;
+  let existing = controller === null ? undefined : await serviceWorkers.getRegistration?.(expected);
+  if (expected && (controller?.scriptURL !== expected + "service-worker.js" || existing?.scope !== expected)) {
+    controller = null;
+    existing = undefined;
+  }
   const registration = existing ?? await serviceWorkers.register(pwaPath("/service-worker.js"), {
     scope: pwaPath("/"),
     type: "module",
@@ -143,13 +154,13 @@ export async function serviceWorkerGate(options: ServiceWorkerGateOptions = {}):
   });
   if (registration === null || registration === undefined) throw new Error("Service Worker registration unavailable");
   if (controller === null) {
-    if (storage.getItem(RELOAD_MARKER) !== null) throw new Error("Missing current Service Worker controller after first-install reload");
+    if (storage.getItem(marker) !== null) throw new Error("Missing current Service Worker controller after first-install reload");
     await waitForFirstControllerEligibility(registration, options.activationTimeoutMs ?? 10_000);
-    storage.setItem(RELOAD_MARKER, "1");
+    storage.setItem(marker, "1");
     reload();
     return new Promise(() => {});
   }
   const generation = await handshake(controller, options.handshakeTimeoutMs ?? 5_000, options.createChannel ?? (() => new MessageChannel()));
-  storage.removeItem(RELOAD_MARKER);
+  storage.removeItem(marker);
   return generation;
 }

@@ -1,3 +1,5 @@
+declare const __LOOMREALM_SW_GENERATION__: string;
+declare const __LOOMREALM_BUNDLE__: boolean;
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { DeadlineScheduler, RuntimeControlBinding, SubsystemDataBinding, SubsystemDataBindingResult } from "@loomrealm/platform-ports";
 import {
@@ -129,6 +131,7 @@ async function run(raw: unknown): Promise<void> {
   const response = await fetch(pwaPath("/_lr/internal/runtime-info"), { cache: "no-store", signal: lifetime.signal });
   if (!response.ok) throw new Error("Service Worker runtime-info unavailable");
   const runtimeInfo = parsePwaRuntimeInfoV1(await response.json());
+  if (__LOOMREALM_BUNDLE__ && runtimeInfo.generation !== __LOOMREALM_SW_GENERATION__) throw Error("PWA worker build mismatch");
   if (!sameServiceWorkerGeneration(runtimeInfo, bootstrap.expectedServiceWorker)) throw new Error("Service Worker generation mismatch");
   const stateClient = createSharedStateClient(createSharedStateCarrierBinding(createSharedStateMessagePortCarrier(bootstrap.sharedStatePort)));
   const data = new RunnerDataBinding(bootstrap.provisioningPort, bootstrap.subsystemKey);

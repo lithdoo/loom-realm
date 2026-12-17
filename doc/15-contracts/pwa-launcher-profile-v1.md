@@ -8,6 +8,8 @@
 
 本文使用 `MUST`、`MUST NOT`、`SHOULD`、`MAY` 表达规范强度。
 
+> 非规范性说明　[离线冷启动实验](../20-modules/pwa-host/offline-cold-start.md#implementation)在产品 bundle 的 SW 增加精确范围的启动资源交付，Window 负责校验安装和确认首个有效投影。该扩展待 ADR 0040 审议，不改变以下冻结职责和资格结论。
+
 本 Profile 已冻结 PWA v1 的 runtime-product physical profile。当前实现入口与自动资格范围见路线图及 PWA 资格说明；任何 PASS 仍只对实际执行根命令的 exact HEAD 成立。
 
 核心原则：
