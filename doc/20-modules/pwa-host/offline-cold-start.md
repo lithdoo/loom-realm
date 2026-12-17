@@ -186,7 +186,9 @@ D         = SHA256(wireBytes)
 
 ### 2.3 框架内部持久化与选择
 
-沿用安装 DB 的版本和 store，避免旧标签及共存测试的 `indexedDB.open(..., 1)` 失败。在新安装记录上增设可选、发布后不可变的 `sourceV1 = {scope, appId, generation, bundleId, launchCoreHash, presentationHash, bundleHash, indexHash}`。其中 launchCoreHash 只存 L，不绑定 R 或 D。由验证后的全包重算，随 staging → complete 一起提交。indexHash 覆盖两个清单引用和完整内容、可执行索引，固定序列化顺序。保留原 `PwaInstallationBundleV1` 闭合输入，绑定由内部独立参数传入。
+当前使用[分表安装库](./DESIGN.md#31-安装存储与-content-并发读取)。安装元数据上可选、发布后不可变的 `sourceV1 = {scope, appId, generation, bundleId, launchCoreHash, presentationHash, bundleHash, indexHash}` 由验证后的全包重算，随 staging → complete 一起提交。其中 launchCoreHash 只存 L，不绑定 R 或 D。indexHash 覆盖两个清单引用和完整内容、可执行索引，按原始发布顺序计算。保留原 `PwaInstallationBundleV1` 闭合输入，绑定由内部独立参数传入。
+
+从单记录安装库切换时须重新联网安装。离线目录按 scope 保存 `installationStore`，不匹配时仅保留 appId、最高发行序号和相应摘要，推进撤销代数并清空旧安装关联的指针和绑定。下文的离线回退和跨代预备要求两代使用同一安装布局。旧安装库和旧 OPFS 根目录不在新 GC 的管理范围内，需预留两份安装的空间。
 
 独立 IDB `loomrealm-pwa-offline-v1` 保存以下数据。Cache Storage 使用 `lr-shell-v1/<scope哈希>/<G.generation>/<R>/<D>/<随机写入号>`，缓存名只能由本地受限字段构造。禁止按 origin 全量清空、仅凭前缀删除别的产品或从缓存枚举猜当前版。
 

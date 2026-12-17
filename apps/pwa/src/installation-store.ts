@@ -1,3 +1,4 @@
+import { bucketNumber, findContent, restoreContent, splitContent, validBucket, type ContentBucket, type ContentKey } from "./content-buckets.js";
 import type { PwaExecutableIndexEntryV1 } from "@loomrealm/game-launcher-pwa";
 
 export type PwaInstallationState = "staging" | "complete" | "invalid";
@@ -19,24 +20,37 @@ export type StoredContentIndexEntry =
 
 export interface StoredExecutableIndexEntry extends PwaExecutableIndexEntryV1, StoredObjectRef {}
 
-export interface PwaInstallationRecord {
+export interface InstallationMetadata {
   readonly sourceV1?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
   readonly installationId: string;
   readonly generation: string;
   readonly state: PwaInstallationState;
   readonly rootId: string;
   readonly createdAt: number;
+  readonly persistence: "granted" | "denied" | "unavailable";
+}
+
+interface StoredMetadata extends InstallationMetadata {
+  readonly bucketSizes: Uint16Array;
+}
+
+interface LaunchData {
   readonly gameEntryText: string;
   readonly launchManifestText: string;
   readonly gameEntry: StoredObjectRef;
   readonly launchManifest: StoredObjectRef;
-  readonly contentIndex: readonly StoredContentIndexEntry[];
   readonly executableIndex: readonly StoredExecutableIndexEntry[];
-  readonly persistence: "granted" | "denied" | "unavailable";
 }
 
-const DATABASE = "loomrealm-pwa-installations-v1";
+export interface PwaInstallationRecord extends InstallationMetadata, LaunchData {
+  readonly contentIndex: readonly StoredContentIndexEntry[];
+}
+
+export const INSTALLATION_DATABASE = "loomrealm-pwa-installations-v2";
 const STORE = "installations";
+const LAUNCH = "launch";
+const CONTENT = "content";
+const ALL = [STORE, LAUNCH, CONTENT];
 
 function request<T>(value: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -45,116 +59,173 @@ function request<T>(value: IDBRequest<T>): Promise<T> {
   });
 }
 
-function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.addEventListener("complete", () => resolve(), { once: true });
-    transaction.addEventListener("abort", () => reject(transaction.error ?? new Error("IndexedDB transaction aborted")), { once: true });
-    transaction.addEventListener("error", () => reject(transaction.error ?? new Error("IndexedDB transaction failed")), { once: true });
-  });
-}
-
 async function database(): Promise<IDBDatabase> {
-  const opened = indexedDB.open(DATABASE, 1);
+  const opened = indexedDB.open(INSTALLATION_DATABASE, 1);
   opened.addEventListener("upgradeneeded", () => {
-    if (!opened.result.objectStoreNames.contains(STORE)) opened.result.createObjectStore(STORE, { keyPath: "installationId" });
+    opened.result.createObjectStore(STORE, { keyPath: "installationId" });
+    opened.result.createObjectStore(LAUNCH);
+    opened.result.createObjectStore(CONTENT);
   });
-  return request(opened);
+  const db = await request(opened);
+  db.onversionchange = () => db.close();
+  return db;
 }
 
-export async function getInstallation(installationId: string): Promise<PwaInstallationRecord | null> {
-  const db = await database();
+// Only await IndexedDB requests inside the action. A synchronous exception
+// after some writes have been scheduled must also roll back the whole batch.
+async function transact<T>(
+  db: IDBDatabase, stores: string[], mode: IDBTransactionMode,
+  action: (tx: IDBTransaction) => T | Promise<T>,
+): Promise<T> {
+  const tx = db.transaction(stores, mode);
+  const done = new Promise<void>((resolve, reject) => {
+    tx.addEventListener("complete", () => resolve(), { once: true });
+    tx.addEventListener("abort", () => reject(tx.error ?? new Error("IndexedDB transaction aborted")), { once: true });
+  });
   try {
-    const tx = db.transaction(STORE, "readonly");
-    const value = await request(tx.objectStore(STORE).get(installationId)) as PwaInstallationRecord | undefined;
-    await transactionDone(tx);
-    return value ?? null;
-  } finally { db.close(); }
+    const result = await action(tx);
+    await done;
+    return result;
+  } catch (cause) {
+    try { tx.abort(); } catch { /* already finished */ }
+    await done.catch(() => {});
+    throw cause;
+  }
 }
 
-export async function listInstallations(): Promise<readonly PwaInstallationRecord[]> {
+async function access<T>(stores: string[], mode: IDBTransactionMode, action: (tx: IDBTransaction) => T | Promise<T>): Promise<T> {
   const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readonly");
-    const values = await request(tx.objectStore(STORE).getAll()) as PwaInstallationRecord[];
-    await transactionDone(tx);
-    return Object.freeze(values);
-  } finally { db.close(); }
+  try { return await transact(db, stores, mode, action); }
+  finally { db.close(); }
 }
 
-export async function putInstallation(record: PwaInstallationRecord): Promise<void> {
+function metadata(tx: IDBTransaction, id: string): Promise<StoredMetadata | undefined> {
+  return request(tx.objectStore(STORE).get(id));
+}
+
+function contentRange(id: string): IDBKeyRange {
+  return IDBKeyRange.bound([id], [id, 255]);
+}
+
+export interface ContentSelection {
+  readonly installation: InstallationMetadata | undefined;
+  // A missing expected bucket is corruption. A missing entry in a valid bucket is a normal miss.
+  readonly entries: readonly (StoredContentIndexEntry | undefined)[] | null;
+}
+
+/** Reuse only the connection. Each sealed batch sees one new snapshot. */
+export async function openInstallationReader() {
   const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put(record);
-    await transactionDone(tx);
-  } finally { db.close(); }
+  return {
+    async read(id: string, keys: readonly ContentKey[]): Promise<ContentSelection> {
+      const numbers = keys.map(bucketNumber);
+      const { installation, buckets } = await transact(db, [STORE, CONTENT], "readonly", async tx => {
+        const info = metadata(tx, id);
+        const store = tx.objectStore(CONTENT);
+        const reads = Array.from(new Set(numbers), async number => {
+          const bucket: ContentBucket | undefined = await request(store.get([id, number]));
+          return [number, bucket] as const;
+        });
+        const [installation, pages] = await Promise.all([info, Promise.all(reads)]);
+        return { installation, buckets: new Map(pages) };
+      });
+      if (installation?.state !== "complete") return { installation, entries: null };
+      for (const [number, bucket] of buckets) {
+        if (!validBucket(installation.bucketSizes, number, bucket)) return { installation, entries: null };
+      }
+      return { installation, entries: keys.map((key, i) => findContent(buckets.get(numbers[i]!), key)) };
+    },
+    close: () => db.close(),
+  };
 }
 
-/** The single complete record write is the installation visibility commit. */
+export function getInstallationMetadata(id: string): Promise<InstallationMetadata | undefined> {
+  return access([STORE], "readonly", tx => metadata(tx, id));
+}
+
+export function listInstallations(): Promise<readonly InstallationMetadata[]> {
+  return access([STORE], "readonly", tx => request(tx.objectStore(STORE).getAll()));
+}
+
+export function getInstallationLaunch(id: string) {
+  return access([STORE, LAUNCH], "readonly", async tx => {
+    const [installation, launch] = await Promise.all([
+      metadata(tx, id), request<LaunchData | undefined>(tx.objectStore(LAUNCH).get(id)),
+    ]);
+    return { installation, launch };
+  });
+}
+
+/** Reassemble the full publication only for installation reuse and offline verification. */
+export async function getInstallation(id: string): Promise<PwaInstallationRecord | null> {
+  const [installation, launch, buckets] = await access(ALL, "readonly", tx => Promise.all([
+    metadata(tx, id),
+    request<LaunchData | undefined>(tx.objectStore(LAUNCH).get(id)),
+    request<ContentBucket[]>(tx.objectStore(CONTENT).getAll(contentRange(id))),
+  ]));
+  if (installation?.state !== "complete") return null;
+  const contentIndex = restoreContent(installation.bucketSizes, buckets);
+  if (!launch || !contentIndex) {
+    await markInstallationInvalid(id, installation.generation, installation.rootId);
+    return null;
+  }
+  return { ...installation, ...launch, contentIndex };
+}
+
+export async function stageInstallation(record: InstallationMetadata): Promise<void> {
+  if (record.state !== "staging") throw new TypeError("Expected staging installation");
+  await access([STORE], "readwrite", tx => { tx.objectStore(STORE).add(record); });
+}
+
+/** Metadata, launch data and every bucket become visible in one commit. */
 export async function publishInstallation(record: PwaInstallationRecord): Promise<void> {
   if (record.state !== "complete") throw new TypeError("Only complete installations can be published");
-  const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    const store = tx.objectStore(STORE);
-    const current = await request(store.get(record.installationId)) as PwaInstallationRecord | undefined;
-    if (current?.state !== "staging" || current.rootId !== record.rootId) {
-      tx.abort();
+  const { gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex, contentIndex, ...info } = record;
+  const { buckets, sizes } = splitContent(contentIndex);
+  await access(ALL, "readwrite", async tx => {
+    const current = await metadata(tx, info.installationId);
+    if (current?.state !== "staging" || current.rootId !== info.rootId || current.generation !== info.generation) {
       throw new Error("Installation staging ownership changed");
     }
-    store.put(record);
-    await transactionDone(tx);
-  } finally { db.close(); }
+    tx.objectStore(LAUNCH).add({ gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex }, info.installationId);
+    const store = tx.objectStore(CONTENT);
+    for (const [number, bucket] of buckets) store.add(bucket, [info.installationId, number]);
+    tx.objectStore(STORE).put({ ...info, bucketSizes: sizes });
+  });
 }
 
-export async function markInstallationInvalid(
-  installationId: string,
-  expectedGeneration: string,
-  expectedRootId: string,
-): Promise<boolean> {
-  const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    const store = tx.objectStore(STORE);
-    const current = await request(store.get(installationId)) as PwaInstallationRecord | undefined;
-    const matches = current?.state === "complete"
-      && current.generation === expectedGeneration
-      && current.rootId === expectedRootId;
-    if (matches) store.put(Object.freeze({ ...current, state: "invalid" }));
-    await transactionDone(tx);
-    return matches;
-  } finally { db.close(); }
+export function markInstallationInvalid(id: string, generation: string, rootId: string): Promise<boolean> {
+  return access([STORE], "readwrite", async tx => {
+    const current = await metadata(tx, id);
+    if (current?.state !== "complete" || current.generation !== generation || current.rootId !== rootId) return false;
+    tx.objectStore(STORE).put({ ...current, state: "invalid" });
+    return true;
+  });
 }
 
-/**
- * Atomically removes a complete installation from the publishable set while
- * retaining its root identity until physical object cleanup succeeds.
- */
-export async function retireInstallation(installationId: string): Promise<PwaInstallationRecord | null> {
-  const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    const store = tx.objectStore(STORE);
-    const current = await request(store.get(installationId)) as PwaInstallationRecord | undefined;
-    const retired = current?.state === "complete"
-      ? Object.freeze({ ...current, state: "invalid" as const })
-      : current;
-    if (retired !== undefined && retired !== current) store.put(retired);
-    await transactionDone(tx);
-    return retired ?? null;
-  } finally { db.close(); }
+/** Retain the root as a durable cleanup pointer until OPFS deletion succeeds. */
+export function retireInstallation(id: string): Promise<InstallationMetadata | null> {
+  return access([STORE], "readwrite", async tx => {
+    const current = await metadata(tx, id);
+    if (current?.state !== "complete") return current ?? null;
+    const retired = { ...current, state: "invalid" as const };
+    tx.objectStore(STORE).put(retired);
+    return retired;
+  });
 }
 
-export async function removeInstallationRecord(installationId: string): Promise<PwaInstallationRecord | null> {
-  const db = await database();
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    const store = tx.objectStore(STORE);
-    const current = await request(store.get(installationId)) as PwaInstallationRecord | undefined;
-    store.delete(installationId);
-    await transactionDone(tx);
-    return current ?? null;
-  } finally { db.close(); }
+export function removeInstallationRecord(expected: InstallationMetadata): Promise<void> {
+  return access(ALL, "readwrite", async tx => {
+    const id = expected.installationId;
+    const current = await metadata(tx, id);
+    if (!current) return;
+    if (current.state === "complete" || current.rootId !== expected.rootId || current.generation !== expected.generation) {
+      throw new Error("Installation cleanup ownership changed");
+    }
+    tx.objectStore(CONTENT).delete(contentRange(id));
+    tx.objectStore(LAUNCH).delete(id);
+    tx.objectStore(STORE).delete(id);
+  });
 }
 
 async function storageRoot(): Promise<FileSystemDirectoryHandle> {
@@ -192,13 +263,33 @@ async function writeObject(objects: FileSystemDirectoryHandle, contentVersion: s
   }
 }
 
-export async function readInstallationObject(rootId: string, contentVersion: string): Promise<Uint8Array> {
+async function objectsDirectory(rootId: string): Promise<FileSystemDirectoryHandle> {
   const directory = await installationDirectory(rootId, false);
-  const objects = await directory.getDirectoryHandle("objects", { create: false });
-  return readObject(objects, contentVersion);
+  return directory.getDirectoryHandle("objects", { create: false });
 }
 
-async function readObject(objects: FileSystemDirectoryHandle, contentVersion: string): Promise<Uint8Array> {
+export async function readInstallationObject(rootId: string, contentVersion: string): Promise<Uint8Array> {
+  return readObject(await objectsDirectory(rootId), contentVersion);
+}
+
+/** For SW Content only, after checking publication. Never cache files or bytes. */
+export function createContentObjectReader() {
+  const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
+  return async (rootId: string, contentVersion: string): Promise<Uint8Array<ArrayBuffer>> => {
+    const directory = directories.get(rootId) ?? objectsDirectory(rootId);
+    directories.delete(rootId);
+    directories.set(rootId, directory);
+    if (directories.size > 8) directories.delete(directories.keys().next().value!);
+    try {
+      return await readObject(await directory, contentVersion);
+    } catch (cause) {
+      if (directories.get(rootId) === directory) directories.delete(rootId);
+      throw cause;
+    }
+  };
+}
+
+async function readObject(objects: FileSystemDirectoryHandle, contentVersion: string): Promise<Uint8Array<ArrayBuffer>> {
   const file = await objects.getFileHandle(objectName(contentVersion), { create: false });
   return new Uint8Array(await (await file.getFile()).arrayBuffer());
 }

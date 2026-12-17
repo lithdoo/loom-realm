@@ -1,7 +1,7 @@
 import { pwaPath } from "./base-path.js";
 import { digest, encode, parseLaunch } from "./offline-format.mjs";
 import {
-  getInstallation, markInstallationInvalid, readInstallationObject, type PwaInstallationRecord,
+  INSTALLATION_DATABASE, getInstallation, type InstallationMetadata, markInstallationInvalid, readInstallationObject, type PwaInstallationRecord,
 } from "./installation-store.js";
 
 declare const __LOOMREALM_SW_GENERATION__: string;
@@ -24,6 +24,7 @@ export interface Binding extends Snapshot {
   attempt: string; revocation: number; created: number;
 }
 export interface Directory {
+  installationStore: string;
   appId?: string; highest: number; digest?: string; revocation: number;
   good?: Snapshot; previous?: Snapshot; pending?: Snapshot; permitted?: Snapshot;
   trialUsed?: string;
@@ -48,7 +49,13 @@ async function access<T>(read: (state: Directory) => T, write: boolean): Promise
       let result: T;
       get.onsuccess = () => {
         try {
-          const state: Directory = get.result ?? { highest: 0, revocation: 0, clients: {} };
+          // Bindings reference a physical installation layout. Keep release fences
+          // across a layout reset, but never authorize an obsolete snapshot.
+          const stored: Directory | undefined = get.result;
+          const state: Directory = stored?.installationStore === INSTALLATION_DATABASE ? stored : {
+            installationStore: INSTALLATION_DATABASE, clients: {}, revocation: (stored?.revocation ?? -1) + 1,
+            appId: stored?.appId, highest: stored?.highest ?? 0, digest: stored?.digest,
+          };
           result = read(state);
           if (write) store.put(state, scope);
         } catch (error) { tx.abort(); reject(error); }
@@ -90,7 +97,7 @@ export function indexHash(record: PwaInstallationRecord): Promise<string> {
     gameEntry, launchManifest, contentIndex, executableIndex])));
 }
 
-export function identity(record: PwaInstallationRecord) {
+export function identity(record: InstallationMetadata) {
   return { installationId: record.installationId, generation: record.generation, rootId: record.rootId,
     indexHash: record.sourceV1!.indexHash };
 }
@@ -127,7 +134,7 @@ export async function verified(snapshot: Snapshot): Promise<PwaInstallationRecor
   return null;
 }
 
-export async function discardIfIdle(record: PwaInstallationRecord, discard: () => Promise<void>) {
+export async function discardIfIdle(record: InstallationMetadata, discard: () => Promise<void>) {
   if (!record.sourceV1) { await discard(); return true; }
   return navigator.locks.request(usageLock(record.installationId), { ifAvailable: true }, async lock => {
     if (!lock) return false;

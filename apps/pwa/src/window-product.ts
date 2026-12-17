@@ -7,7 +7,7 @@ import {
 } from "./bootstrap-protocol.js";
 import { createDemoInstallationBundle, DEMO_PRESENTATION } from "./installation-bundle.js";
 import { collectInstallationGarbage, ensurePwaBundle } from "./installer.js";
-import { getInstallation, type PwaInstallationRecord } from "./installation-store.js";
+import { getInstallationMetadata, type InstallationMetadata } from "./installation-store.js";
 import { createPwaRendererHost, type PwaRendererHost } from "./renderer-host.js";
 import { serviceWorkerGate } from "./service-worker-gate.js";
 
@@ -100,12 +100,12 @@ function result(requestId: string, epoch: string, ok: boolean, errorCode: "WINDO
 }
 
 async function selectInstallation(selection: PwaProductLaunchSelection | null): Promise<{
-  readonly installation: PwaInstallationRecord;
+  readonly installation: InstallationMetadata;
   readonly presentation: unknown;
 }> {
   await collectInstallationGarbage();
   if (selection !== null) {
-    const installation = await getInstallation(selection.installationId);
+    const installation = await getInstallationMetadata(selection.installationId);
     if (installation?.state !== "complete") throw new Error("Selected PWA installation is unavailable");
     return Object.freeze({ installation, presentation: selection.presentation });
   }

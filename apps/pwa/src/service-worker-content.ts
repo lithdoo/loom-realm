@@ -1,10 +1,12 @@
 import { pwaPath } from "./base-path.js";
 import { canonicalDatabasePath, contentLogicalSegment } from "@loomrealm/fsdb/names";
+import type { ContentKey } from "./content-buckets.js";
 import {
-  getInstallation,
+  createContentObjectReader,
   markInstallationInvalid,
-  readInstallationObject,
-  type PwaInstallationRecord,
+  openInstallationReader,
+  type InstallationMetadata,
+  type ContentSelection,
   type StoredContentIndexEntry,
 } from "./installation-store.js";
 
@@ -12,12 +14,8 @@ const encoder = new TextEncoder();
 const MAX_CONCURRENT_CONTENT_REQUESTS = 32;
 let concurrentContentRequests = 0;
 
-interface ContentIdentity {
+interface ContentIdentity extends ContentKey {
   readonly installationId: string;
-  readonly kind: "manifest" | "record" | "group" | "resource";
-  readonly databasePath?: string;
-  readonly namespace?: string;
-  readonly key?: string;
 }
 
 function problem(status: number, code: string, detail?: string, headers?: HeadersInit): Response {
@@ -100,24 +98,80 @@ function parseIdentity(url: URL, path: readonly string[]): IdentityParse {
   return { type: "invalid-route" };
 }
 
-async function sha256(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
 }
 
-async function completeInstallation(installationId: string): Promise<PwaInstallationRecord | Response> {
-  const installation = await getInstallation(installationId);
-  if (installation === null || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
-  if (installation.state !== "complete") return problem(409, "INSTALLATION_INCOMPLETE");
-  return installation;
+type ContentObject = Pick<InstallationMetadata, "installationId" | "generation" | "rootId"> & {
+  readonly entry: StoredContentIndexEntry;
+};
+
+interface Lookup {
+  readonly identity: ContentIdentity;
+  readonly resolve: (result: ContentObject | Response) => void;
+  readonly reject: (cause: unknown) => void;
 }
 
-function matchEntry(installation: PwaInstallationRecord, identity: ContentIdentity): StoredContentIndexEntry | null {
-  return installation.contentIndex.find((entry) => {
-    if (entry.kind !== identity.kind) return false;
-    if (identity.kind === "manifest") return entry.kind === "manifest";
-    return entry.kind !== "manifest" && entry.databasePath === identity.databasePath && entry.namespace === identity.namespace && entry.key === identity.key;
-  }) ?? null;
+const pending = new Map<string, Lookup[]>();
+const readContentObject = createContentObjectReader();
+
+async function resolveBatch(batch: Lookup[], { installation, entries }: ContentSelection): Promise<void> {
+  if (!installation || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) {
+    for (const item of batch) item.resolve(problem(404, "INSTALLATION_NOT_FOUND"));
+    return;
+  }
+  if (installation.state !== "complete") {
+    for (const item of batch) item.resolve(problem(409, "INSTALLATION_INCOMPLETE"));
+    return;
+  }
+  const { installationId, generation, rootId } = installation;
+  if (!entries) {
+    await markInstallationInvalid(installationId, generation, rootId);
+    for (const item of batch) item.resolve(problem(422, "CONTENT_INTEGRITY_FAILED"));
+    return;
+  }
+  batch.forEach((item, index) => {
+    const entry = entries[index];
+    item.resolve(entry ? { installationId, generation, rootId, entry } : problem(404, "CONTENT_NOT_FOUND"));
+  });
+}
+
+async function drainLookups(installationId: string, queue: Lookup[]): Promise<void> {
+  let reader: Awaited<ReturnType<typeof openInstallationReader>> | undefined;
+  try {
+    while (queue.length) {
+      reader ??= await openInstallationReader();
+      // Seal BEFORE creating the transaction. A later fetch may follow a
+      // committed retirement even while the old read's result is in flight.
+      const batch = queue.splice(0);
+      try {
+        await resolveBatch(batch, await reader.read(installationId, batch.map(item => item.identity)));
+      } catch (cause) {
+        for (const item of batch) item.reject(cause);
+        reader.close();
+        reader = undefined;
+      }
+    }
+  } catch (cause) {
+    for (const item of queue) item.reject(cause);
+  } finally {
+    pending.delete(installationId);
+    reader?.close();
+  }
+}
+
+function lookup(identity: ContentIdentity): Promise<ContentObject | Response> {
+  return new Promise((resolve, reject) => {
+    const item = { identity, resolve, reject };
+    const queue = pending.get(identity.installationId);
+    if (queue) queue.push(item);
+    else {
+      const first = [item];
+      pending.set(identity.installationId, first);
+      void drainLookups(identity.installationId, first);
+    }
+  });
 }
 
 function ifNoneMatch(value: string | null, contentVersion: string): "match" | "miss" | "invalid" {
@@ -166,18 +220,18 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
   const parsed = parseIdentity(url, path);
   if (parsed.type === "invalid-database-path") return problem(400, "DATABASE_PATH_INVALID");
   if (parsed.type !== "identity") return problem(400, "INVALID_CONTENT_ROUTE");
-  const identity = parsed.identity;
-  const installation = await completeInstallation(identity.installationId);
+  const installation = await lookup(parsed.identity);
   if (installation instanceof Response) return installation;
-  const entry = matchEntry(installation, identity);
-  if (entry === null) return problem(404, "CONTENT_NOT_FOUND");
+  const { entry } = installation;
 
   const conditional = ifNoneMatch(request.headers.get("if-none-match"), entry.contentVersion);
   if (conditional === "invalid") return problem(400, "INVALID_IF_NONE_MATCH");
 
-  let bytes: Uint8Array;
+  // A fresh, request-local view. Hash and serve that exact range without
+  // making two extra full-size copies or reopening the file after verification.
+  let bytes: Uint8Array<ArrayBuffer>;
   try {
-    bytes = await readInstallationObject(installation.rootId, entry.contentVersion);
+    bytes = await readContentObject(installation.rootId, entry.contentVersion);
   } catch {
     await markInstallationInvalid(installation.installationId, installation.generation, installation.rootId);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
@@ -195,7 +249,7 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
     "Cache-Control": entry.kind === "manifest" ? "no-cache" : "public, max-age=31536000, immutable",
   });
   if (conditional === "match") return new Response(null, { status: 304, headers });
-  return new Response(request.method === "HEAD" ? null : bytes.slice().buffer as ArrayBuffer, { status: 200, headers });
+  return new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers });
 }
 
 export async function realizeContentRequest(request: Request, url: URL, path: readonly string[]): Promise<Response> {

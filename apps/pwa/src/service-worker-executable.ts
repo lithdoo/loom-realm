@@ -1,6 +1,6 @@
 import { pwaPath } from "./base-path.js";
 import {
-  getInstallation,
+  getInstallationLaunch,
   markInstallationInvalid,
   readInstallationObject,
 } from "./installation-store.js";
@@ -28,10 +28,14 @@ export async function realizeExecutableRequest(request: Request, url: URL, parts
   const logicalParts = parts.slice(1).map(decode);
   if (installationId === null || logicalParts.length === 0 || logicalParts.some((value) => value === null)) return problem(400, "SUBSYSTEM_MODULE_INVALID");
   const logicalModule = (logicalParts as string[]).join("/");
-  const installation = await getInstallation(installationId);
-  if (installation === null || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
+  const { installation, launch } = await getInstallationLaunch(installationId);
+  if (!installation || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
   if (installation.state !== "complete") return problem(409, "INSTALLATION_INCOMPLETE");
-  const entry = installation.executableIndex.find((candidate) => candidate.logicalModule === logicalModule);
+  if (!launch) {
+    await markInstallationInvalid(installationId, installation.generation, installation.rootId);
+    return problem(422, "CONTENT_INTEGRITY_FAILED");
+  }
+  const entry = launch.executableIndex.find((candidate) => candidate.logicalModule === logicalModule);
   if (entry === undefined) return problem(404, "SUBSYSTEM_MODULE_NOT_FOUND");
   let bytes: Uint8Array;
   try { bytes = await readInstallationObject(installation.rootId, entry.contentVersion); }

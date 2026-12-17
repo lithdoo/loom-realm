@@ -10,6 +10,7 @@ import { deriveProductGeneration, emitProductArtifacts } from "../scripts/build-
 import { pwaBundleId } from "../scripts/pwa-bundle-id.mjs";
 import { chromium } from "playwright";
 import { buildPwaBundle, finalizeOfflineRelease } from "../scripts/build-bundle.mjs";
+import { parseLaunch } from "../src/offline-format.mjs";
 
 // Change an actual build input so all four scripts and B belong to another G.
 async function replaceRuntime(base, payload) {
@@ -140,6 +141,8 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   const second = await open("/a/index.html", "confirmed", 1, "one");
   const cross = await plain.page.evaluate(async id => (await fetch("./_lr/internal/executables/" + id + "/demo.mjs")).status, first.installationId);
   assert.equal(cross, 404);
+  assert.equal(await plain.page.evaluate(async id =>
+    (await fetch("./_lr/v1/games/" + id + "/manifest")).status, first.installationId), 404);
   assert.equal(second.installationId, first.installationId);
   assert.equal(count("installation-launch.json"), 3);
   assert.equal(count("installation-bundle.json"), 2);
@@ -244,6 +247,29 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.equal(count("installation-bundle.json"), 5);
   await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
   await context.setOffline(false);
+  // An incompatible installation layout requires online installation, but the
+  // scope's release high-water mark must still reject a lower release.
+  products.d = await build(root, "d", 1, "stale");
+  const replacement = await build(root, "d", 2, "fresh");
+  const { D } = await parseLaunch(await readFile(join(replacement.outputDir, "installation-launch.json"), "utf8"), "/d/");
+  await trial.page.evaluate(async digest => {
+    const db = await new Promise((resolve, reject) => {
+      const q = indexedDB.open("loomrealm-pwa-offline-v1", 1);
+      q.onsuccess = () => resolve(q.result);
+      q.onerror = () => reject(q.error);
+    });
+    const tx = db.transaction("scopes", "readwrite");
+    tx.objectStore("scopes").put({
+      appId: "d", highest: 2, digest, revocation: 2, clients: {},
+      good: { G: "obsolete", installation: { installationId: "obsolete" } },
+    }, "/d/");
+    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+    db.close();
+  }, D);
+  await open("/d/", "failed");
+  products.d = replacement;
+  const reinstalled = await open("/d/", "confirmed", 2, "fresh");
+  assert.notEqual(reinstalled.installationId, "obsolete");
   products.c = await build(root, "c", 1, "broken", { brokenView: true });
   const broken = await context.newPage();
   await broken.goto(origin + "/c/");

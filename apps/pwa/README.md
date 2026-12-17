@@ -6,6 +6,10 @@
 
 Build/test 请使用本 package 与 repository root `package.json` 中现有脚本；qualification/currentness 规则见 [`doc/30-development/qualification.md`](../../doc/30-development/qualification.md)。
 
+## Installation storage change
+
+The PWA now stores installation metadata, launch data and Content buckets separately. Bundle inputs, Content URLs and launcher APIs are unchanged. Rebuild the complete product together with its Service Worker. For sealed products, use a higher release number. The first start with the new layout requires an online reinstall. Previous local snapshots cannot be used for offline startup or rollback across this change. Old installations are neither migrated nor deleted automatically, so allow space for both copies. See the [storage design](../../doc/20-modules/pwa-host/DESIGN.md#31-安装存储与-content-并发读取).
+
 ## Generic game installation bundles
 
 A consumer repository owns game-specific source packaging. Its Source Packager reads the game FSDB Root, calls `listFsdbPaths`, opens each database with `openFsdb({ root, path })`, and attaches that database's `databasePath` to every content entry. It then supplies one JSON payload to the LoomRealm generic PWA builder.

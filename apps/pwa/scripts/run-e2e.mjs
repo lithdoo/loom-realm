@@ -38,11 +38,10 @@ const server = createServer(async (request, response) => {
 await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
 const address = server.address();
 if (address === null || typeof address === "string") throw new Error("PWA test server unavailable");
+const runtimeTests = ["test/m16-runtime.e2e.test.mjs", "test/installation-content.e2e.test.mjs", "test/installation-buckets.e2e.test.mjs"];
 const patterns = requestedTest ? [requestedTest] : process.env.LOOMREALM_PWA_TEST_FILE ? [process.env.LOOMREALM_PWA_TEST_FILE] : mode === "m16"
-  ? ["test/m16-runtime.e2e.test.mjs", "test/installation-content.e2e.test.mjs"]
-  : mode === "m17"
-    ? ["test/m16-runtime.e2e.test.mjs", "test/installation-content.e2e.test.mjs", "test/lifecycle.e2e.test.mjs", "test/frame-targeted-presentation.e2e.test.mjs", "test/offline-cold-start.e2e.test.mjs"]
-    : ["test/m16-runtime.e2e.test.mjs", "test/installation-content.e2e.test.mjs", "test/lifecycle.e2e.test.mjs", "test/frame-targeted-presentation.e2e.test.mjs", "test/offline-cold-start.e2e.test.mjs"];
+  ? runtimeTests
+  : [...runtimeTests, "test/lifecycle.e2e.test.mjs", "test/frame-targeted-presentation.e2e.test.mjs", "test/offline-cold-start.e2e.test.mjs"];
 const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...patterns], {
   cwd: root,
   stdio: "inherit",

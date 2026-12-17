@@ -35,9 +35,10 @@ export async function collectOfflineGarbage(sw: ServiceWorkerGlobalScope) {
         await navigator.locks.request(lockPrefix + source.bundleId, { ifAvailable: true }, async owner => {
           if (!owner) return;
           await discardIfIdle(record, async () => {
-            if (!await retireInstallation(record.installationId)) return;
+            const retired = await retireInstallation(record.installationId);
+            if (!retired || retired.rootId !== record.rootId || retired.generation !== record.generation) return;
             await removeInstallationObjects(record.rootId);
-            await removeInstallationRecord(record.installationId);
+            await removeInstallationRecord(retired);
           });
         });
       }

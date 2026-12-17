@@ -241,9 +241,8 @@ test("staging stays invisible, orphan GC removes it, and object corruption inval
   try {
     const { page } = product;
     const staging = await page.evaluate(async () => {
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v1", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-      const placeholder = { contentVersion: `sha256:${"0".repeat(64)}`, size: 0, mime: "application/octet-stream" };
-      const record = { installationId: "orphan-test", generation: crypto.randomUUID(), state: "staging", rootId: "orphan-root", createdAt: Date.now(), gameEntryText: "{}", launchManifestText: "{}", gameEntry: placeholder, launchManifest: placeholder, contentIndex: [], executableIndex: [], persistence: "denied" };
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v2", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const record = { installationId: "orphan-test", generation: crypto.randomUUID(), state: "staging", rootId: "orphan-root", createdAt: Date.now(), persistence: "denied" };
       await new Promise((resolve, reject) => { const tx = db.transaction("installations", "readwrite"); tx.objectStore("installations").put(record); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
       db.close();
       const root = await navigator.storage.getDirectory();
@@ -257,7 +256,7 @@ test("staging stays invisible, orphan GC removes it, and object corruption inval
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === "ready", null, { timeout: 30_000 });
     const collected = await page.evaluate(async () => {
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v1", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v2", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const record = await new Promise((resolve, reject) => { const tx = db.transaction("installations", "readonly"); const request = tx.objectStore("installations").get("orphan-test"); request.onsuccess = () => resolve(request.result ?? null); request.onerror = () => reject(request.error); });
       db.close();
       return record;
@@ -265,11 +264,20 @@ test("staging stays invisible, orphan GC removes it, and object corruption inval
     assert.equal(collected, null);
 
     const corruption = await page.evaluate(async () => {
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v1", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v2", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const installationId = window.__loomrealmPwa.installationId;
-      const installation = await new Promise((resolve, reject) => { const tx = db.transaction("installations", "readonly"); const request = tx.objectStore("installations").get(installationId); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const get = q => new Promise((resolve, reject) => {
+        q.onsuccess = () => resolve(q.result);
+        q.onerror = () => reject(q.error);
+      });
+      const tx = db.transaction(["installations", "content"]);
+      const [installation, buckets] = await Promise.all([
+        get(tx.objectStore("installations").get(installationId)),
+        get(tx.objectStore("content").getAll(IDBKeyRange.bound([installationId], [installationId, 255]))),
+      ]);
       db.close();
-      const entry = installation.contentIndex.find((value) => value.kind === "record" && value.namespace === "struct.demo" && value.key === "config");
+      const entry = buckets.flatMap(bucket => bucket.items.map(item => item.entry))
+        .find(value => value.kind === "record" && value.namespace === "struct.demo" && value.key === "config");
       const root = await navigator.storage.getDirectory();
       const product = await root.getDirectoryHandle("loomrealm-pwa");
       const installations = await product.getDirectoryHandle("installations");
@@ -285,7 +293,7 @@ test("staging stays invisible, orphan GC removes it, and object corruption inval
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === "ready", null, { timeout: 30_000 });
     const maintained = await page.evaluate(async ({ oldInstallationId, oldRootId }) => {
-      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v1", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+      const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v2", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
       const record = await new Promise((resolve, reject) => { const tx = db.transaction("installations", "readonly"); const request = tx.objectStore("installations").get(oldInstallationId); request.onsuccess = () => resolve(request.result ?? null); request.onerror = () => reject(request.error); });
       db.close();
       const root = await navigator.storage.getDirectory();
@@ -300,12 +308,69 @@ test("staging stays invisible, orphan GC removes it, and object corruption inval
   } finally { await product.close(); }
 });
 
+test("GET serves the verified bytes if the OPFS file changes before the response", async t => {
+  const product = await openProduct();
+  t.after(() => product.close());
+  const { page, context } = product;
+  await waitForDemo(page);
+  const id = await page.evaluate(() => window.__loomrealmPwa.installationId);
+  await context.serviceWorkers()[0].evaluate(id => {
+    const digest = SubtleCrypto.prototype.digest;
+    SubtleCrypto.prototype.digest = async function(...args) {
+      SubtleCrypto.prototype.digest = digest;
+      const result = await digest.apply(this, args);
+      const hex = Array.from(new Uint8Array(result), b => b.toString(16).padStart(2, "0")).join("");
+      let dir = await navigator.storage.getDirectory();
+      for (const part of ["loomrealm-pwa", "installations", id, "objects"]) dir = await dir.getDirectoryHandle(part);
+      const file = await dir.getFileHandle("sha256-" + hex);
+      const writer = await file.createWritable();
+      await writer.write("XoomRealm PWA");
+      await writer.close();
+      return result;
+    };
+  }, id);
+  const results = await page.evaluate(async id => {
+    const url = "/_lr/v1/games/" + id + "/databases/Demo/$db/resources/resource.demo/hello.txt";
+    const initial = await fetch(url);
+    return [initial.status, await initial.text(), (await fetch(url)).status, (await fetch(url)).status];
+  }, id);
+  assert.deepEqual(results, [200, "LoomRealm PWA", 422, 409]);
+});
+
+test("a warm directory cannot hide equal-length corruption on HEAD or conditional GET", async t => {
+  const product = await openProduct();
+  t.after(() => product.close());
+  const results = await product.page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const installs = await (await root.getDirectoryHandle("loomrealm-pwa")).getDirectoryHandle("installations");
+    const results = [];
+    for (const method of ["HEAD", "GET"]) {
+      const { installationId } = await window.__loomrealmPwaQualification.reinstall();
+      const url = "/_lr/v1/games/" + installationId + "/databases/Demo/$db/resources/resource.demo/hello.txt";
+      const initial = await fetch(url);
+      const version = initial.headers.get("x-loom-content-version");
+      const bytes = new Uint8Array(await initial.arrayBuffer());
+      bytes[0] ^= 1;
+      const objects = await (await installs.getDirectoryHandle(installationId)).getDirectoryHandle("objects");
+      const file = await objects.getFileHandle(version.replace(":", "-"));
+      const writer = await file.createWritable();
+      await writer.write(bytes);
+      await writer.close();
+      const headers = method === "GET" ? { "If-None-Match": initial.headers.get("etag") } : {};
+      const corrupted = await fetch(url, { method, headers });
+      results.push([initial.status, corrupted.status, (await fetch(url)).status]);
+    }
+    return results;
+  });
+  assert.deepEqual(results, [[200, 422, 409], [200, 422, 409]]);
+});
+
 test("an installation cancelled after staging leaves neither a registry record nor an OPFS namespace", async () => {
   const product = await openProduct();
   try {
     const result = await product.page.evaluate(async () => {
       const records = async () => {
-        const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v1", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+        const db = await new Promise((resolve, reject) => { const request = indexedDB.open("loomrealm-pwa-installations-v2", 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
         const values = await new Promise((resolve, reject) => { const tx = db.transaction("installations", "readonly"); const request = tx.objectStore("installations").getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
         db.close();
         return values;
@@ -386,9 +451,7 @@ test("installed databases keep identical local names and distinct bytes", async 
           entry("GameData", "{\"owner\":\"two\"}"),
         ]));
       } catch { duplicate = true; }
-      const parent = await read("GameData");
-      const world = await read("GameData/World");
-      const mod = await read("ModData");
+      const [parent, world, mod] = await Promise.all(["GameData", "GameData/World", "ModData"].map(read));
       const shared = "{\"owner\":\"shared\"}";
       const reused = await window.__loomrealmPwaQualification.install(bundle([
         entry("GameData", shared),
@@ -434,22 +497,20 @@ test("a complete installation without databasePath is not reused", async () => {
     const before = await product.page.evaluate(async () => window.__loomrealmPwa.installationId);
     await product.page.evaluate(async () => {
       await new Promise((resolve, reject) => {
-        const request = indexedDB.open("loomrealm-pwa-installations-v1", 1);
+        const request = indexedDB.open("loomrealm-pwa-installations-v2", 1);
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;
-          const tx = db.transaction("installations", "readwrite");
-          const store = tx.objectStore("installations");
-          const get = store.get(window.__loomrealmPwa.installationId);
-          get.onerror = () => reject(get.error);
-          get.onsuccess = () => {
-            const record = get.result;
-            record.contentIndex = record.contentIndex.map((entry) => {
-              if (entry.kind === "manifest") return entry;
-              const { databasePath: _databasePath, ...rest } = entry;
-              return rest;
-            });
-            store.put(record);
+          const id = window.__loomrealmPwa.installationId;
+          const tx = db.transaction("content", "readwrite");
+          const scan = tx.objectStore("content").openCursor(IDBKeyRange.bound([id], [id, 255]));
+          scan.onsuccess = () => {
+            const cursor = scan.result;
+            if (!cursor) return;
+            const bucket = cursor.value;
+            for (const { entry } of bucket.items) delete entry.databasePath;
+            cursor.update(bucket);
+            cursor.continue();
           };
           tx.oncomplete = () => { db.close(); resolve(); };
           tx.onerror = () => reject(tx.error);
@@ -670,4 +731,163 @@ test("another tab's startup GC waits for an active installation to publish", asy
     await other.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === 'ready');
     assert.equal(await other.evaluate(async id => (await fetch(`/_lr/v1/games/${id}/manifest`)).status, installed.installationId), 200);
   } finally { await product.close(); }
+});
+
+// Delay delivery of a real, already committed readonly transaction in the SW.
+// The Window can still change the installation from a separate connection.
+async function holdFirstRead(t, expectedFetches) {
+  const product = await openProduct();
+  t.after(() => product.close());
+  const { page, context } = product;
+  await waitForDemo(page);
+  const worker = context.serviceWorkers()[0];
+  const id = await page.evaluate(async () => (await window.__loomrealmPwaQualification.reinstall()).installationId);
+  await worker.evaluate(expected => {
+    self.paused = Promise.withResolvers();
+    self.release = Promise.withResolvers();
+    self.arrived = Promise.withResolvers();
+    self.responses = [];
+    const respond = FetchEvent.prototype.respondWith;
+    FetchEvent.prototype.respondWith = function(value) {
+      if (responses.push(value) === expected) arrived.resolve();
+      return respond.call(this, value);
+    };
+    self.counts = { gets: 0, buckets: 0, directories: 0, files: 0, hashes: 0 };
+    const listen = IDBTransaction.prototype.addEventListener;
+    IDBTransaction.prototype.addEventListener = function(type, callback, options) {
+      if (this.mode !== "readonly" || type !== "complete" || !this.objectStoreNames.contains("installations")) {
+        return listen.call(this, type, callback, options);
+      }
+      IDBTransaction.prototype.addEventListener = listen;
+      return listen.call(this, type, async event => {
+        paused.resolve();
+        await release.promise;
+        callback.call(this, event);
+      }, options);
+    };
+    for (const [proto, method, key] of [
+      [IDBObjectStore.prototype, "get", "gets"],
+      [FileSystemDirectoryHandle.prototype, "getDirectoryHandle", "directories"],
+      [FileSystemDirectoryHandle.prototype, "getFileHandle", "files"],
+      [SubtleCrypto.prototype, "digest", "hashes"],
+    ]) {
+      const original = proto[method];
+      proto[method] = function(...args) {
+        counts[key === "gets" && this.name === "content" ? "buckets" : key]++;
+        return original.apply(this, args);
+      };
+    }
+  }, expectedFetches);
+  await page.evaluate(id => {
+    window.base = "/_lr/v1/games/" + id;
+    window.firstRead = fetch(base + "/manifest").then(response => response.status);
+  }, id);
+  await worker.evaluate(() => paused.promise);
+  return { page, worker, id };
+}
+
+test("Content bursts batch index reads, retain per-request checks, cancellation and the 32 request limit",
+  { timeout: 30000 }, async t => {
+    const { page, worker } = await holdFirstRead(t, 32);
+    await page.evaluate(() => {
+      const url = base + "/databases/Demo/$db/resources/resource.demo/hello.txt";
+      window.controller = new AbortController();
+      window.results = Promise.allSettled(Array.from({ length: 31 }, async (_, i) => {
+        const options = i === 0 ? { signal: controller.signal } : i === 1 ? { method: "HEAD" }
+          : i === 2 ? { headers: { "If-None-Match": "*" } } : {};
+        const response = await fetch(i === 3 ? url + ".missing" : url, options);
+        return [response.status, await response.text()];
+      }));
+    });
+    await worker.evaluate(() => arrived.promise);
+    const busy = await page.evaluate(async () => {
+      const overflow = await fetch(base + "/manifest");
+      controller.abort();
+      return [overflow.status, (await overflow.json()).code, overflow.headers.get("retry-after")];
+    });
+    assert.deepEqual(busy, [429, "CONTENT_BUSY", "1"]);
+    await worker.evaluate(async () => { release.resolve(); await Promise.all(responses); });
+    const results = await page.evaluate(async () => (await window.results).map(r =>
+      r.status === "rejected" ? r.reason.name : r.value));
+    assert.equal(await page.evaluate(() => firstRead), 200);
+    assert.equal(results[0], "AbortError");
+    assert.deepEqual(results[1], [200, ""]);
+    assert.deepEqual(results[2], [304, ""]);
+    assert.equal(results[3][0], 404);
+    assert.equal(results.filter(([status, body]) => status === 200 && body === "LoomRealm PWA").length, 27);
+    assert.deepEqual(await worker.evaluate(() => counts), { gets: 2, buckets: 3, directories: 4, files: 31, hashes: 31 });
+    assert.equal(await page.evaluate(async () => (await fetch(base + "/manifest")).status), 200);
+    assert.deepEqual(await worker.evaluate(() => counts), { gets: 3, buckets: 4, directories: 4, files: 32, hashes: 32 });
+  });
+
+test("a late fetch cannot join a pre-retirement snapshot even before its completion callback",
+  { timeout: 30000 }, async t => {
+    const { page, worker, id } = await holdFirstRead(t, 3);
+    await page.evaluate(async id => {
+      // A different installation must not queue behind the paused transaction.
+      const other = await fetch("/_lr/v1/games/" + window.__loomrealmPwa.installationId + "/manifest");
+      if (other.status !== 200) throw Error("Other installation unavailable");
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("loomrealm-pwa-installations-v2", 1);
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const tx = db.transaction("installations", "readwrite");
+      const store = tx.objectStore("installations");
+      const get = store.get(id);
+      get.onsuccess = () => store.put({ ...get.result, state: "invalid" });
+      await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+      db.close();
+    }, id);
+    // Wait for the late fetch to reach the SW before releasing the old read.
+    await page.evaluate(() => {
+      window.late = fetch(base + "/databases/Demo/$db/records/struct.demo/config").then(r => r.status);
+    });
+    await worker.evaluate(async () => { await arrived.promise; release.resolve(); });
+    assert.deepEqual(await page.evaluate(() => Promise.all([firstRead, late])), [200, 409]);
+    assert.equal(await page.evaluate(async () => (await fetch(base + "/manifest")).status), 409);
+    await page.evaluate(id => window.__loomrealmPwaQualification.uninstall(id), id);
+    assert.equal(await page.evaluate(async () => (await fetch(base + "/manifest")).status), 404);
+  });
+
+test("Content retries after IDB and OPFS faults and limits retained directories across installs", async t => {
+  const product = await openProduct();
+  t.after(() => product.close());
+  const { page, context } = product;
+  await waitForDemo(page);
+  const worker = context.serviceWorkers()[0];
+  await worker.evaluate(() => {
+    function failOnce(proto, method, when) {
+      const original = proto[method];
+      proto[method] = function(...args) {
+        if (!when(...args)) return original.apply(this, args);
+        proto[method] = original;
+        throw new Error("injected " + method + " failure");
+      };
+    }
+    failOnce(IDBFactory.prototype, "open", name => name === "loomrealm-pwa-installations-v2");
+    failOnce(IDBObjectStore.prototype, "get", () => true);
+    // A failed invalidation write leaves the publication unchanged. The next
+    // lookup must retry the directory open, not reuse the rejected promise.
+    failOnce(FileSystemDirectoryHandle.prototype, "getDirectoryHandle", name => name === "objects");
+    failOnce(IDBDatabase.prototype, "transaction", (_, mode) => mode === "readwrite");
+    self.opens = 0;
+    const root = StorageManager.prototype.getDirectory;
+    StorageManager.prototype.getDirectory = function() { opens++; return root.call(this); };
+  });
+  const statuses = await page.evaluate(async () => {
+    const install = async () => "/_lr/v1/games/" + (await window.__loomrealmPwaQualification.reinstall()).installationId + "/manifest";
+    const first = await install();
+    const statuses = [];
+    for (let i = 0; i < 5; i++) statuses.push((await fetch(first)).status);
+    let last;
+    for (let i = 0; i < 8; i++) {
+      last = await install();
+      statuses.push((await fetch(last)).status);
+    }
+    statuses.push((await fetch(last)).status, (await fetch(first)).status);
+    return statuses;
+  });
+  assert.deepEqual(statuses, [500, 500, 500, ...Array(12).fill(200)]);
+  assert.equal(await worker.evaluate(() => opens), 11); // failure, retry, eight roots, evicted first
 });

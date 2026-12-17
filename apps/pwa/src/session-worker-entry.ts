@@ -6,7 +6,7 @@ import { createSharedStateAuthority } from "@loomrealm/shared-state";
 import { createHostLifecyclePublisher, createSessionEventFatalLatch, createSessionEventHub } from "@loomrealm/session-events";
 import { moduleDirectoryPath, pwaPath } from "./base-path.js";
 import { parsePwaRuntimeInfoV1, parsePwaSessionBootstrapV1, sameServiceWorkerGeneration } from "./bootstrap-protocol.js";
-import { getInstallation, readInstallationObject } from "./installation-store.js";
+import { getInstallationMetadata, getInstallationLaunch, readInstallationObject } from "./installation-store.js";
 import { PwaPlatform } from "./pwa-platform.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -44,22 +44,22 @@ async function start(raw: unknown): Promise<void> {
     executablePathPrefix: moduleDirectoryPath(),
     resolveModuleUrl: (logicalModule) => new URL(pwaPath(`/_lr/internal/executables/${encodeURIComponent(bootstrap.installationId)}/${logicalModule.split("/").map(encodeURIComponent).join("/")}`), location.origin).href,
     async openPublishedInstallation(installationId) {
-      const installation = await getInstallation(installationId);
-      if (installation === null || installation.state !== "complete") throw new Error("INSTALLATION_NOT_COMPLETE");
+      const { installation, launch } = await getInstallationLaunch(installationId);
+      if (installation?.state !== "complete" || !launch) throw new Error("INSTALLATION_NOT_COMPLETE");
       if (installation.sourceV1 && (installation.sourceV1.scope !== pwaPath("/") ||
           installation.sourceV1.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
       const [gameEntryText, launchManifestText] = await Promise.all([
-        verifiedText(installation.rootId, installation.gameEntry),
-        verifiedText(installation.rootId, installation.launchManifest),
+        verifiedText(installation.rootId, launch.gameEntry),
+        verifiedText(installation.rootId, launch.launchManifest),
       ]);
-      const current = await getInstallation(installationId);
-      if (current?.state !== "complete" || current.generation !== installation.generation) throw new Error("INSTALLATION_INVALID");
+      const current = await getInstallationMetadata(installationId);
+      if (current?.state !== "complete" || current.generation !== installation.generation || current.rootId !== installation.rootId) throw new Error("INSTALLATION_INVALID");
       return Object.freeze({
         installationId,
         generation: installation.generation,
         gameEntryText,
         launchManifestText,
-        executableIndex: installation.executableIndex.map(({ logicalModule, contentVersion, imports }) => Object.freeze({ logicalModule, contentVersion, imports })),
+        executableIndex: launch.executableIndex.map(({ logicalModule, contentVersion, imports }) => Object.freeze({ logicalModule, contentVersion, imports })),
       });
     },
   });

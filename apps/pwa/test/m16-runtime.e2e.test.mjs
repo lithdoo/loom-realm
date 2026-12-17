@@ -49,7 +49,7 @@ test("M16 runs the real SW -> Session Worker -> nested Runtime Worker vertical",
     assert.equal(evidence.info.buildId, "loomrealm-pwa-v1");
     assert.equal(evidence.info.generation, evidence.generation);
     assert.match(evidence.epoch, /^[0-9a-f]{48}$/);
-    assert(evidence.databases.includes("loomrealm-pwa-installations-v1"));
+    assert(evidence.databases.includes("loomrealm-pwa-installations-v2"));
     assert(evidence.opfsRoots.length > 0);
     assert(evidence.statuses.some((entry) => entry.status === "prepared"));
     assert(evidence.statuses.some((entry) => entry.status === "main-started"));
