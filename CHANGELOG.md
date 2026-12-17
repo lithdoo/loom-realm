@@ -6,6 +6,12 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.4 - 2026-12-17
+
+- The generic PWA builder now exports `finalizeOfflineRelease({ product, release, assets })`. Call it after writing the product shell to enable experimental offline cold starts. The builder and browser composition live in `apps/pwa` in the source repository.
+- Controlled launches use one network read of `installation-launch.json`. Missing or invalid launch metadata stops startup. Explicit HTTP failures remain visible. Transport failures can reuse a previously verified shell and installation.
+- Shell-only updates can reuse installed content. The new runtime changes the bundle identity, so plan for a full installation on the first upgrade. A different Service Worker generation must finish activation before its first trial.
+
 ## 0.1.0-beta.3 - 2026-12-16
 
 - `RenderDomain.patch` applies ordered inserts, removals, moves and attribute or data changes in one local commit. Import `RenderDomainPatch` and `RenderDomainOperation` from `@loomrealm/subsystem`. Custom implementations and test doubles of `RenderDomain` need to implement `patch`.
