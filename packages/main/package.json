@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/main",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "type": "module",
   "description": "Platform-neutral LoomRealm Main application authority runtime.",
   "main": "./dist/index.js",
@@ -22,16 +22,16 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/platform-ports": "0.1.0-beta.5",
-    "@loomrealm/renderer-control": "0.1.0-beta.5",
-    "@loomrealm/runtime-control": "0.1.0-beta.5",
-    "@loomrealm/wire": "0.1.0-beta.5"
+    "@loomrealm/platform-ports": "0.1.0-beta.6",
+    "@loomrealm/renderer-control": "0.1.0-beta.6",
+    "@loomrealm/runtime-control": "0.1.0-beta.6",
+    "@loomrealm/wire": "0.1.0-beta.6"
   },
   "devDependencies": {
-    "@loomrealm/session-events": "0.1.0-beta.5",
-    "@loomrealm/foundation": "0.1.0-beta.5",
-    "@loomrealm/renderer": "0.1.0-beta.5",
-    "@loomrealm/subsystem": "0.1.0-beta.5",
+    "@loomrealm/session-events": "0.1.0-beta.6",
+    "@loomrealm/foundation": "0.1.0-beta.6",
+    "@loomrealm/renderer": "0.1.0-beta.6",
+    "@loomrealm/subsystem": "0.1.0-beta.6",
     "typescript": "^5.5.0"
   },
   "engines": {

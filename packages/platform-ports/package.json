@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/platform-ports",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "type": "module",
   "description": "Platform-neutral LoomRealm role-facing capability port contracts.",
   "main": "./dist/index.js",
@@ -22,7 +22,7 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.5"
+    "@loomrealm/foundation": "0.1.0-beta.6"
   },
   "devDependencies": {
     "typescript": "^5.5.0"

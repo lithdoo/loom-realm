@@ -6,6 +6,12 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.6 - 2026-12-18
+
+- PWA bundle downloads now retry transient failures with bounded backoff and persist verified progress in 4 MiB blocks. Interrupted installations can resume across browser restarts when storage is available.
+- Sealed products can enable `bundleParts: true` to publish an index and content-addressed pieces instead of a second full bundle. Deploy the complete sealed directory and update delivery checks before enabling this mode. Single-file delivery remains the default and supports HTTP range recovery when available.
+- The beta.5 installation store and release ordering stay unchanged. Rebuild the PWA and its Service Worker together and increment the release number.
+
 ## 0.1.0-beta.5 - 2026-12-17
 
 - The PWA Service Worker now batches concurrent Content lookups and reads only the required index buckets. It reuses a bounded set of OPFS directory handles and verifies each response against the stored length and SHA-256 digest.
