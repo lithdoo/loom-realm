@@ -4,67 +4,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { buildReceipt } from "../scripts/finalize-offline-release.mjs";
-import { deriveProductGeneration, emitProductArtifacts } from "../scripts/build-identity.mjs";
-import { pwaBundleId } from "../scripts/pwa-bundle-id.mjs";
 import { chromium } from "playwright";
-import { buildPwaBundle, finalizeOfflineRelease } from "../scripts/build-bundle.mjs";
 import { parseLaunch } from "../src/offline-format.mjs";
-
-// Change an actual build input so all four scripts and B belong to another G.
-async function replaceRuntime(base, payload) {
-  const dir = fileURLToPath(new URL("../", import.meta.url));
-  const entries = ["window", "session-worker", "worker-runner", "service-worker"].map(name => ({
-    input: join(dir, "src", (name === "window" || name === "service-worker" ? "bundle-" : "") + name + "-entry.ts"),
-    output: name + ".js",
-  }));
-  const defs = { __LOOMREALM_BUNDLE__: "true", __LOOMREALM_GAME_COMMON_CONTROLS_SOURCE__: JSON.stringify("// changed build input") };
-  const generation = await deriveProductGeneration(entries, dir, defs);
-  const { outputDir, appId, basePath } = base;
-  const bundleId = pwaBundleId(generation, payload);
-  await emitProductArtifacts(entries, outputDir, dir, generation, defs);
-  const emit = (file, data) => writeFile(join(outputDir, file + ".json"), JSON.stringify(data) + "\n");
-  await emit("generation", { version: 1, generation, appId, basePath });
-  await emit("installation-launch", { bundleId, presentation: payload.presentation });
-  await emit("installation-bundle", { bundleId, ...payload });
-  const product = { outputDir, appId, basePath, generation, bundleId };
-  return { ...product, receipt: await buildReceipt(product) };
-}
-
-async function build(root, appId, release, title, { newRuntime = false, brokenView = false } = {}) {
-  const outputDir = join(root, appId + release);
-  const bundlePath = outputDir + ".json";
-  const payload = {
-    formatVersion: 1,
-    gameEntryText: JSON.stringify({ formatVersion: 1, initial: { subsystem: "demo", input: {} }, subsystems: [{ key: "demo" }] }),
-    launchManifestText: JSON.stringify({ formatVersion: 1, subsystems: [{ key: "demo", module: "demo.mjs" }] }),
-    presentation: { formatVersion: 1, scripts: [{ databasePath: "Demo", namespace: "Presentation", key: "panel.js" }], styles: [] },
-    content: [{ databasePath: "Demo", namespace: "resource.Presentation", kind: "resource", key: "panel.js",
-      mime: "text/javascript", encoding: "base64",
-      body: Buffer.from('customElements.define("lr-panel",class extends HTMLElement {})').toString("base64") }],
-    executables: [{ logicalModule: "demo.mjs", mime: "text/javascript", contentVersion: "v1",
-      source: `export default scope => ({
-        async frame(frame) {
-          scope.createRenderDomain({ zIndex: 0, roots: [{ key: "screen", tag: "lr-panel",
-            attrs: { id: "screen", "data-title": "${title}" }, data: {}, children: [] }] });
-          return await new Promise(resolve => frame.signal.addEventListener("abort", () => resolve({ type: "cancelled" })));
-        }
-      });` }],
-  };
-  if (brokenView) payload.content[0].body = Buffer.from("// missing custom element").toString("base64");
-  await writeFile(bundlePath, JSON.stringify(payload));
-  let product = await buildPwaBundle({ outputDir, bundlePath, appId, basePath: "/" + appId + "/" });
-  if (newRuntime) product = await replaceRuntime(product, payload);
-  if (release) {
-    await writeFile(join(outputDir, "index.html"), '<!doctype html><body><script type="module" src="./bootstrap.js"></script>');
-    await writeFile(join(outputDir, "bootstrap.js"), 'document.body.dataset.shell="' + release + '"; import("./window.js");');
-    await writeFile(join(outputDir, "manifest.json"), "{}");
-    await writeFile(join(outputDir, "icon.png"), "fixture");
-    await finalizeOfflineRelease({ product, release, assets: ["bootstrap.js", "manifest.json", "icon.png?v=123"] });
-  }
-  return product;
-}
+import { build } from "./helpers/offline-product.mjs";
 
 test("production bundle pins one launch, confirms a projection and cold-starts after Chromium exits", { timeout: 120000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), "lr-cold-"));
@@ -187,7 +129,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.equal(updated.installationId, concurrent.installationId);
   assert.equal(updated.serviceWorkerGeneration, first.serviceWorkerGeneration);
   assert.notEqual(updated.installationId, first.installationId);
-  assert.equal(count("installation-bundle.json"), 4);
+  assert.equal(count("installation-bundle.json"), 7); // two installs, four attempts on 503, one shared success
   assert.equal(await cold.page.evaluate(async () => (await (await fetch("./installation-launch.json")).json()).offlineRelease.release), 1);
   const release3 = products.a;
   const launchPath = join(release3.outputDir, "installation-launch.json");
@@ -244,7 +186,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   const trial = await open("/a/?lr-trial=1", "confirmed", 4, "next");
   assert.equal(trial.serviceWorkerGeneration, products.a.generation);
   assert.equal((await open("/a/", "local", 4, "next")).installationId, trial.installationId);
-  assert.equal(count("installation-bundle.json"), 5);
+  assert.equal(count("installation-bundle.json"), 8);
   await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
   await context.setOffline(false);
   // An incompatible installation layout requires online installation, but the

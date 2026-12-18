@@ -2,6 +2,9 @@
 export const shellFiles = ["index.html", "window.js", "session-worker.js", "worker-runner.js"];
 export const launchPath = "installation-launch.json";
 export const bundlePath = "installation-bundle.json";
+export const partsIndex = "lr-bundle-parts-v1.json";
+export const partSize = 4 * 1024 * 1024;
+export const partPath = hash => "lr-part-" + hash + ".bin";
 export const launchLimit = 1024 * 1024;
 const types = new Map(Object.entries({
   html: "text/html", js: "text/javascript", mjs: "text/javascript", css: "text/css",
@@ -22,6 +25,16 @@ export function assetMime(path, internal = false) {
 }
 
 export const wire = value => JSON.stringify(value) + "\n";
+export function parseParts(raw, bundle) {
+  const index = JSON.parse(raw);
+  exact(index, "version bundleHash hashes");
+  if (wire(index) !== raw || index.version !== 1 || index.bundleHash !== bundle.sha256 ||
+      !Array.isArray(index.hashes) || index.hashes.length !== Math.ceil(bundle.bytes / partSize) ||
+      !index.hashes.every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash))) {
+    throw Error("Invalid PWA bundle parts");
+  }
+  return index.hashes;
+}
 export const encode = text => new TextEncoder().encode(text);
 export async function digest(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));

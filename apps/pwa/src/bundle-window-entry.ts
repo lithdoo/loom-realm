@@ -1,6 +1,8 @@
 import { handshake } from "./service-worker-gate.js";
-import { bundlePath, digest, encode, launchPath, parseLaunch } from "./offline-format.mjs";
-import { checkResponse, download, verifyShell } from "./offline-shell.js";
+import { digest, encode, launchPath, parseLaunch } from "./offline-format.mjs";
+import { checkResponse, verifyShell } from "./offline-shell.js";
+import { downloadBundle } from "./bundle-download.js";
+import { collectDownloads } from "./bundle-checkpoints.js";
 import {
   change, directory, generation, identity, inspect, lockPrefix, maintenance, scope, sourceFor, usageLock, verified,
   type Binding, type Snapshot,
@@ -52,17 +54,8 @@ async function loadBundle(snapshot: Snapshot, signal: AbortSignal): Promise<{
   readonly bundle: PwaInstallationBundleV1;
 }> {
   const launch = await inspect(snapshot);
-  const file = launch.offlineRelease?.bundle;
-  const timeout = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
-  const progress = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => timeout.abort(), 30000);
-  };
-  progress();
-  const { bytes } = await download(bundlePath, "application/json", file?.bytes ?? 768 * 1024 * 1024,
-    AbortSignal.any([signal, timeout.signal, AbortSignal.timeout(900000)]), progress).finally(() => clearTimeout(timer));
-  if (file && (file.bytes !== bytes.byteLength || file.sha256 !== await digest(bytes))) throw Error("Bundle digest mismatch");
+  const bytes = await downloadBundle(snapshot, launch, signal);
+  signal.throwIfAborted();
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as PwaInstallationBundleFileV1;
   if (value.bundleId !== launch.bundleId || JSON.stringify(value.presentation) !== JSON.stringify(launch.presentation)) {
     throw Error("PWA launch and bundle disagree");
@@ -155,9 +148,15 @@ async function install(snapshot: Snapshot, signal: AbortSignal) {
       if (await verified(candidate)) return candidate;
     }
     const loaded = await loadBundle(snapshot, signal);
-    const record = await installPwaBundleRecord(loaded.bundle, signal, source);
+    const record = await installPwaBundleRecord(loaded.bundle, signal, source).catch(async error => {
+      if (error instanceof DOMException && error.name === "QuotaExceededError") {
+        await collectDownloads(snapshot.D).catch(console.warn);
+      }
+      throw error;
+    });
     const installed = { ...snapshot, installation: identity(record) };
     if (!await verified(installed)) throw Error("PWA publication verification failed");
+    await collectDownloads(snapshot.D).catch(console.warn);
     return installed;
   });
 }
@@ -261,7 +260,7 @@ startPwaProduct(async (expected, signal) => {
     if (documentInstallation && !installed) throw Error("Previous PWA installation unavailable");
     if (!installed) {
       const loaded = await loadBundle(binding, signal);
-      installed = await ensurePwaBundle(loaded.bundle, localStorage.getItem(key));
+      installed = await ensurePwaBundle(loaded.bundle, localStorage.getItem(key), signal);
       localStorage.setItem(key, installed.installationId);
     }
     documentInstallation = installed.installationId;

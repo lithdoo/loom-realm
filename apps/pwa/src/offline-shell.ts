@@ -3,9 +3,9 @@ import { inspect, scope, type Asset, type Snapshot } from "./offline-store.js";
 
 export class TransportFailure extends Error {}
 
-export function checkResponse(response: Response, mime: string, storing = false) {
+export function checkResponse(response: Response, mime: string, storing = false, status = 200) {
   const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-  if (response.status !== 200 || response.redirected || !response.body ||
+  if (response.status !== status || response.redirected || !response.body ||
       (type !== mime && !(mime === "text/javascript" && type === "application/javascript"))) {
     throw Error("PWA delivery rejected HTTP " + response.status);
   }
@@ -15,15 +15,12 @@ export function checkResponse(response: Response, mime: string, storing = false)
   }
 }
 
-export async function download(path: string, mime: string, limit: number, signal: AbortSignal, progress?: () => void) {
+export async function download(path: string, mime: string, limit: number, signal: AbortSignal) {
   const url = new URL(scope + path, location.origin);
   const response = await fetch(url, { signal, cache: "no-store", redirect: "manual", credentials: "omit" })
     .catch(() => { throw new TransportFailure("PWA transport failed"); });
-  checkResponse(response, mime, !progress);
+  checkResponse(response, mime, true);
   const reader = response.body!.getReader();
-  // Sealed bundles have an exact wire size. Avoid retaining a second bundle
-  // worth of chunks while assembling the response for Web Crypto.
-  const target = progress && limit < 768 * 1024 * 1024 ? new Uint8Array(limit) : null;
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
   for (;;) {
@@ -37,12 +34,9 @@ export async function download(path: string, mime: string, limit: number, signal
       void reader.cancel().catch(() => {});
       throw Error("PWA response exceeds limit");
     }
-    progress?.();
-    if (target) target.set(value, size - value.length);
-    else chunks.push(value as Uint8Array<ArrayBuffer>);
+    chunks.push(value as Uint8Array<ArrayBuffer>);
   }
-  if (target && size !== limit) throw Error("Incomplete PWA bundle");
-  return { bytes: target?.buffer ?? await new Blob(chunks).arrayBuffer(), headers: response.headers };
+  return { bytes: await new Blob(chunks).arrayBuffer(), headers: response.headers };
 }
 
 async function checked(file: Asset, bytes: ArrayBuffer, headers: Headers) {

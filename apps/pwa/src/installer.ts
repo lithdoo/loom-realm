@@ -296,14 +296,15 @@ export async function reusablePwaInstallation(installationId: string | null | un
   return null;
 }
 
-export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInstallationId?: string | null): Promise<PwaInstallationRecord> {
+export async function ensurePwaBundle(bundle: PwaInstallationBundleV1, knownInstallationId?: string | null, signal?: AbortSignal): Promise<PwaInstallationRecord> {
+  signal?.throwIfAborted();
   const existing = await reusablePwaInstallation(knownInstallationId);
   if (existing) return existing;
   if (knownInstallationId) {
     const stale = await getInstallationMetadata(knownInstallationId);
     if (stale?.state === "complete" && !stale.sourceV1) await markInstallationInvalid(stale.installationId, stale.generation, stale.rootId);
   }
-  return installPwaBundleRecord(bundle);
+  return installPwaBundleRecord(bundle, signal);
 }
 
 export async function collectInstallationGarbage(): Promise<number> {

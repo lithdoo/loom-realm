@@ -1,10 +1,12 @@
 import { cachePrefix } from "./offline-shell.js";
+import { collectDownloads } from "./bundle-checkpoints.js";
 import { change, discardIfIdle, lockPrefix, maintenance, scope, type Snapshot } from "./offline-store.js";
 import { listInstallations, removeInstallationObjects, removeInstallationRecord, retireInstallation } from "./installation-store.js";
 
 // Never wait for installers or live clients while holding maintenance. A killed
 // writer leaves either an unreferenced cache, or a non-publishable installation.
 export async function collectOfflineGarbage(sw: ServiceWorkerGlobalScope) {
+  await collectDownloads().catch(error => console.warn("PWA download cleanup deferred", error));
   await navigator.locks.request(maintenance, { ifAvailable: true }, async lock => {
     if (!lock) return;
     await navigator.locks.request(lockPrefix + "stage", { ifAvailable: true }, async writer => {
