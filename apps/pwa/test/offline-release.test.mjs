@@ -59,7 +59,7 @@ test("parts-only sealing preserves bundle identity, fits one copy and checks re-
   }));
   const product = await buildPwaBundle({ appId: "parts", outputDir, bundlePath, basePath: "/parts/" });
   const original = await readFile(join(outputDir, whole));
-  const seal = (assets = []) => finalizeOfflineRelease({ product, assets, release: 1, bundleParts: true });
+  const seal = (assets = [], release = 1) => finalizeOfflineRelease({ product, assets, release, bundleParts: true });
   await assert.rejects(seal([partsIndex]), /Reserved/);
   await seal();
   assert.ok(!(await readdir(outputDir)).includes(whole));
@@ -73,6 +73,12 @@ test("parts-only sealing preserves bundle identity, fits one copy and checks re-
   assert.ok(Buffer.concat(parts).equals(original));
   assert.throws(() => parseParts(index.replace(hashes[0], "../other"), value.offlineRelease.bundle));
   await seal();
+  // A higher sequence writes a new launch file after the original bundle is gone.
+  await seal([], 2);
+  const updated = await readFile(join(outputDir, "installation-launch.json"), "utf8");
+  assert.equal((await parseLaunch(updated, "/parts/")).value.offlineRelease.release, 2);
+  assert.ok(!(await readdir(outputDir)).includes(whole));
+  await assert.rejects(seal([], 1), /increase/);
   parts[0][0] ^= 1;
   await writeFile(join(outputDir, partPath(hashes[0])), parts[0]);
   await assert.rejects(seal(), /part changed/);

@@ -130,7 +130,7 @@ export async function finalizeOfflineRelease({ product, release, assets, bundleP
   try {
     await writeFile(tmp, next, { flag: "wx" });
     await rename(tmp, launch);
-    if (bundleParts) await rm(whole);
+    if (bundleParts && exists) await rm(whole);
   } finally {
     await rm(tmp, { force: true });
   }
