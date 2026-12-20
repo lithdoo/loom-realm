@@ -6,6 +6,10 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.7 - 2026-12-20
+
+- `game-controls-input` now supports `initial-gamepad-press="emit"` for browsers that hide controllers until the first press. The default baseline, focus rescans and reconnect behavior are unchanged.
+
 ## 0.1.0-beta.6 - 2026-12-18
 
 - PWA bundle downloads now retry transient failures with bounded backoff and persist verified progress in 4 MiB blocks. Interrupted installations can resume across browser restarts when storage is available.
