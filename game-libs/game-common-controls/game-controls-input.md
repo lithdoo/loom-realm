@@ -146,7 +146,9 @@ export function createFreshControlsStateTracker(
 
 面键和肩键的名字与现有 `GamepadButtonNameV1` 相同，下标见第 2 节。下标 10、11、16（左右摇杆按下、Home）以及四根轴只在本地丢掉。非 standard mapping 的手柄整只忽略。
 
-v1 是一名本地玩家。所有已连接的 standard 手柄先按按键做 OR，再进入第 5 节的合并。订阅者看不到 `gamepadId`。某一只手柄中途接入时，已经按住的支持键进入 State，不为它们补 `down` Event；这与现有手柄源的 baseline 相同。
+v1 是一名本地玩家。所有已连接的 standard 手柄先按按键做 OR，再进入第 5 节的合并。订阅者看不到 `gamepadId`。默认情况下，手柄首次可见时已按住的支持键只进入 State。
+
+部分浏览器在用户第一次操作之前隐藏全部手柄。游戏可以在 `game-controls-input` 上声明 `initial-gamepad-press="emit"`。如果输入源此前从未看到受支持的手柄，前台轮询第一次看到手柄时将当前按住的键作为 physical press 参与合并。只有 effective 从 false 变为 true 才在 State 后发送一次非 repeat 的 `down`。同一帧可见的多只手柄一起处理，空闲手柄也会消耗这次机会。初始化和恢复焦点时的扫描只建立基线，扫描到手柄时同样消耗机会。断开、重连和失焦不会重置机会。未设置属性或值不识别时使用默认策略。
 
 ## 4. 键盘捕获
 
@@ -304,7 +306,7 @@ Keyboard repeat
 
 Gamepad 一次 animation-frame 采样可能同时改变多个设备/按键。实现先应用整批采样并按所有 standard Gamepad 做 OR，得到新的 effective 集合；若有 effective 改变，只发送**一份**完整 State，然后按第 2 节 `CONTROLS_BUTTONS_V1` 的规范顺序发送真正发生的 effective edge Event。某一只手柄松开或断开，但另一只手柄/Keyboard 仍按着同一统一按键时，不产生该按键的 Event。
 
-新接入的 standard Gamepad 即使已经按住支持键，也只通过 baseline 进入 State，不补 `down` Event。运行中的已跟踪 Gamepad 从系统消失属于 physical edge；只有因此使某个 effective button 从 true 变 false 时才产生对应 `up` Event。
+除上述首次轮询可见时显式启用的 physical press 外，新接入的 standard Gamepad 已按住的支持键只通过 baseline 进入 State。运行中的已跟踪 Gamepad 从系统消失属于 physical edge，只有因此使某个 effective button 从 true 变 false 时才产生对应 `up` Event。
 
 例子：
 

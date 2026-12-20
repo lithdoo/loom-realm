@@ -91,8 +91,9 @@ function pressedSet(pressed: readonly ControlsButtonV1[]): Set<ControlsButtonV1>
   return result;
 }
 
-export function createControlsMachine(): ControlsMachine {
+export function createControlsMachine(shouldEmitInitialGamepadPress = () => false): ControlsMachine {
   let windowUsable = false;
+  let seenGamepad = false;
   let keyboardCapture = false;
   const keyboard = new Set<ControlsButtonV1>();
   let pads = new Map<number, Set<ControlsButtonV1>>();
@@ -138,13 +139,16 @@ export function createControlsMachine(): ControlsMachine {
       }
       const physicalPress = new Set<ControlsButtonV1>();
       const physicalRelease = new Set<ControlsButtonV1>();
+      // A browser may expose all pads together only after the first user gesture.
+      const initialPress = !seenGamepad && incoming.size > 0 && shouldEmitInitialGamepadPress();
+      if (incoming.size > 0) seenGamepad = true;
       const nextPads = new Map<number, Set<ControlsButtonV1>>();
       for (const [index, pressed] of incoming) {
         const existing = pads.get(index);
         nextPads.set(index, pressed);
-        if (existing === undefined) continue;
+        if (existing === undefined && !initialPress) continue;
         for (const button of CONTROLS_BUTTONS_V1) {
-          const before = existing.has(button);
+          const before = existing?.has(button) ?? false;
           const after = pressed.has(button);
           if (!before && after) physicalPress.add(button);
           else if (before && !after) physicalRelease.add(button);
@@ -191,6 +195,7 @@ export function createControlsMachine(): ControlsMachine {
         for (const sample of baseline) {
           if (!Number.isInteger(sample.index) || sample.index < 0) continue;
           pads.set(sample.index, pressedSet(sample.pressed));
+          seenGamepad = true;
         }
       }
       // mustPublishState: a Window transition publishes the current snapshot even when down is unchanged.

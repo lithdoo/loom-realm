@@ -103,6 +103,40 @@ test("keyboard and gamepad OR emits one effective edge and keeps canonical State
   });
 });
 
+test("first visibility is opt-in, respects other sources and is never rearmed by disconnect or focus", () => {
+  const held = [{ index: 0, pressed: ["south", "start"] }];
+  const normal = createControlsMachine();
+  normal.setWindowUsable(true);
+  assert.deepEqual(normal.applyGamepadFrame(held), { state: { down: ["south", "start"] }, events: [] });
+
+  const machine = createControlsMachine(() => true);
+  machine.setWindowUsable(true);
+  machine.applyCustomState(["south"]);
+  machine.applyGamepadFrame([]);
+  assert.deepEqual(machine.applyGamepadFrame(held).events, [{ action: "down", button: "start", repeat: false }]);
+  assert.deepEqual(machine.applyGamepadFrame(held).events, []);
+  machine.applyGamepadFrame([]);
+  assert.deepEqual(machine.applyGamepadFrame(held).events, []);
+  machine.setWindowUsable(false);
+  machine.setWindowUsable(true);
+  assert.deepEqual(machine.applyGamepadFrame(held).events, []);
+});
+
+test("initially visible, neutral or focus-rescanned pads consume first visibility without a press", () => {
+  const held = [{ index: 1, pressed: ["north"] }];
+  for (const mode of ["initial", "neutral", "focus"]) {
+    const machine = createControlsMachine(() => true);
+    if (mode !== "initial") machine.setWindowUsable(true);
+    if (mode === "focus") machine.setWindowUsable(false);
+    const first = mode === "neutral"
+      ? machine.applyGamepadFrame([{ index: 0, pressed: [] }])
+      : machine.setWindowUsable(true, held);
+    assert.deepEqual(first.events, []);
+    machine.applyGamepadFrame([]);
+    assert.deepEqual(machine.applyGamepadFrame(held).events, []);
+  }
+});
+
 test("tracked gamepad crossings, baseline pads, and same-frame edges share one State", () => {
   const machine = ready();
   assert.deepEqual(names(machine.applyGamepadFrame([{ index: 1, pressed: ["down", "north"] }])), {
