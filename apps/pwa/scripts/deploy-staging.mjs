@@ -76,19 +76,10 @@ async function containerSmoke(project, releaseDir, port) {
   for (const path of [
     "/pwa/pokeman/",
     "/pwa/pokeman/window.js",
+    "/pwa/pokeman/installation-index.json",
     "/pwa/pokeman/service-worker.js",
   ]) {
     await compose(project, releaseDir, port, ["exec", "-T", "web", "wget", "-q", "-O", "/dev/null", `${origin}${path}`]);
-  }
-  try {
-    await compose(project, releaseDir, port, ["exec", "-T", "web", "wget", "-q", "-O", "/dev/null", `${origin}/pwa/pokeman/installation-bundle.json`]);
-  } catch (genericBundleError) {
-    // Keep old releases verifiable until the PokeMan consumer switches builders.
-    try {
-      await compose(project, releaseDir, port, ["exec", "-T", "web", "wget", "-q", "-O", "/dev/null", `${origin}/pwa/pokeman/pokeman-bundle.json`]);
-    } catch {
-      throw genericBundleError;
-    }
   }
   const rootWorker = await run("docker", [
     "compose", "-p", project, "-f", composeFile,

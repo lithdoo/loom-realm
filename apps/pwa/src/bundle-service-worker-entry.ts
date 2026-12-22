@@ -1,5 +1,5 @@
 import "./service-worker.js";
-import { launchLimit, launchPath, bundlePath, parseLaunch } from "./offline-format.mjs";
+import { launchLimit, launchPath, indexPath, parseLaunch } from "./offline-format.mjs";
 import { download, shellAsset, stage, TransportFailure, verifyShell } from "./offline-shell.js";
 import {
   bound, change, directory, generation, inspect, lockPrefix, scope, verified,
@@ -45,7 +45,7 @@ async function probe(signal: AbortSignal): Promise<Snapshot> {
   const meta = value.offlineRelease;
   const snapshot: Snapshot = { raw, D, L, G: meta?.generation ?? generation, R: meta?.release };
   if (!meta) {
-    if ((await directory()).highest || (await listInstallations()).some(r => r.sourceV1?.scope === scope)) {
+    if ((await directory()).highest || (await listInstallations()).some(r => r.sourceV2?.scope === scope && r.sourceV2.appId !== null)) {
       throw Error("Cannot downgrade a sealed PWA");
     }
     return snapshot;
@@ -241,8 +241,8 @@ sw.addEventListener("fetch", event => {
   if (!request.url.startsWith(base) || request.method !== "GET" || request.headers.has("range")) return;
   const url = new URL(request.url);
   const path = url.pathname.slice(scope.length);
-  if (path.startsWith("_lr/") || /^lr-part-[a-f0-9]{64}\.bin$/.test(path) ||
-      [bundlePath, "service-worker.js", "generation.json"].includes(path)) return;
+  if (path.startsWith("_lr/") || path.startsWith("packs/") ||
+      [indexPath, "service-worker.js", "generation.json"].includes(path)) return;
   if (request.mode === "navigate") {
     if ((path === "" || path === "index.html") && ["", "?lr-local=1", "?lr-trial=1", "?lr-repair=1"].includes(url.search)) {
       const navigation = navigate(event, url.search).catch(error => errorPage(error));

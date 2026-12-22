@@ -21,4 +21,4 @@ service-worker.ts
 
 [离线冷启动设计与复核](./offline-cold-start.md)（已实现，待审）保留最小化构建和消费方自定义外壳，仅新增 `finalizeOfflineRelease` 一个公开扩展。运行时复用 `installation-launch.json` 识别交付方式，不探测 `generation.json`。决策背景见 [ADR 0040](../../decisions/0040-pwa-offline-cold-start.md)。独立的生产构建冷启动用例已纳入 M17，覆盖边界见[实现核对](./offline-cold-start.md#implementation)。
 
-后续的 [beta.5 安装包重试与断点续传](./bundle-download.md)说明单包与静态分片交付、安装库 v2 的更新复用、临时空间和失败边界。
+[Installation V2](./bundle-download.md) 说明当前索引、二进制 Pack、安装库 v3、断点恢复和更新复用。

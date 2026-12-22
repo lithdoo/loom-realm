@@ -1,3 +1,5 @@
+import { presentationResources } from "../src/offline-format.mjs";
+import { buildPacks } from "./build-packs.mjs";
 import { buildReceipt } from "./finalize-offline-release.mjs";
 export { finalizeOfflineRelease } from "./finalize-offline-release.mjs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -29,7 +31,7 @@ function isObject(value) {
 
 function validBase64(value) {
   if (value.length === 0) return true;
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return false;
+  if (value.length % 4 !== 0) return false;
   return Buffer.from(value, "base64").toString("base64") === value;
 }
 
@@ -48,7 +50,6 @@ export function validatePwaBundlePayload(value) {
   } catch {
     throw new TypeError("launchManifestText must contain a JSON object");
   }
-  if (!isObject(value.presentation)) throw new TypeError("presentation must be a JSON object");
   if (!Array.isArray(value.executables) || value.executables.length === 0) {
     throw new TypeError("executables must contain at least one entry");
   }
@@ -62,7 +63,6 @@ export function validatePwaBundlePayload(value) {
       throw new TypeError("Unsupported executable MIME type at index " + index);
     }
     requireString(entry.source, "executables[" + index + "].source");
-    requireString(entry.contentVersion, "executables[" + index + "].contentVersion");
   }
   if (!Array.isArray(value.content)) throw new TypeError("content must be an array");
   if (value.content.length > MAX_CONTENT_ENTRIES) throw new TypeError(`PWA Content entry limit exceeded: ${value.content.length} > ${MAX_CONTENT_ENTRIES}`);
@@ -106,6 +106,7 @@ export function validatePwaBundlePayload(value) {
     if (identities.has(identity)) throw new TypeError("Duplicate PWA Content identity at index " + index);
     identities.add(identity);
   }
+  presentationResources(value.presentation, value.content);
   return value;
 }
 
@@ -143,27 +144,16 @@ function indexHtml() {
 
 export async function buildPwaBundle(options) {
   const payload = validatePwaBundlePayload(JSON.parse(await readFile(options.bundlePath, "utf8")));
-  const commonControlsSource = await readFile(
-    join(root, "..", "..", "game-libs", "game-common-controls", "dist", "browser", "device-input.browser.js"),
-    "utf8",
-  );
-  const definitions = Object.freeze({
-    __LOOMREALM_BUNDLE__: "true",
-    __LOOMREALM_GAME_COMMON_CONTROLS_SOURCE__: JSON.stringify(commonControlsSource),
-  });
+  const definitions = { __LOOMREALM_BUNDLE__: "true" };
   const generation = await deriveProductGeneration(entries, root, definitions);
-  const bundleId = pwaBundleId(generation, payload);
   await rm(options.outputDir, { recursive: true, force: true });
   await mkdir(options.outputDir, { recursive: true });
   await emitProductArtifacts(entries, options.outputDir, root, generation, definitions);
-  await writeFile(
-    join(options.outputDir, "installation-bundle.json"),
-    JSON.stringify({ bundleId, ...payload }) + "\n",
-    "utf8",
-  );
+  const { index, packBytes } = await buildPacks(options.outputDir, payload);
+  const bundleId = pwaBundleId(generation, index.sha256);
   await writeFile(
     join(options.outputDir, "installation-launch.json"),
-    JSON.stringify({ bundleId, presentation: payload.presentation }) + "\n",
+    JSON.stringify({ bundleId, index, packBytes, presentation: payload.presentation }) + "\n",
     "utf8",
   );
   await writeFile(join(options.outputDir, "index.html"), indexHtml(), "utf8");

@@ -3,9 +3,9 @@ import { inspect, scope, type Asset, type Snapshot } from "./offline-store.js";
 
 export class TransportFailure extends Error {}
 
-export function checkResponse(response: Response, mime: string, storing = false, status = 200) {
+export function checkResponse(response: Response, mime: string, storing = false) {
   const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-  if (response.status !== status || response.redirected || !response.body ||
+  if (response.status !== 200 || response.redirected || !response.body ||
       (type !== mime && !(mime === "text/javascript" && type === "application/javascript"))) {
     throw Error("PWA delivery rejected HTTP " + response.status);
   }
@@ -47,7 +47,7 @@ async function checked(file: Asset, bytes: ArrayBuffer, headers: Headers) {
 }
 
 export async function cachePrefix() {
-  return "lr-shell-v1/" + await digest(encode(scope)) + "/";
+  return "lr-shell-v2/" + await digest(encode(scope)) + "/";
 }
 
 export async function shellAsset(snapshot: Snapshot, file: Asset) {

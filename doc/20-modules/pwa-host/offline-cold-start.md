@@ -1,5 +1,7 @@
 # PWA 离线冷启动设计与复核
 
+> 本文记录旧交付格式的设计与验证。当前发行文件、安装存储和断点恢复以 [Installation V2](./bundle-download.md) 为准。
+
 > 状态：Draft / Experimental，配套 [ADR 0040（Proposed）](../../decisions/0040-pwa-offline-cold-start.md)。已实现实验版本，未取得正式资格。
 >
 > 复核基线：2026-12-17，LoomRealm `0b7d896e`（`v0.1.0-beta.3`）。

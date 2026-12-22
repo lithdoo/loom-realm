@@ -5,8 +5,7 @@ import {
   parseInstallRendererData,
   parseRevokeRendererData,
 } from "./bootstrap-protocol.js";
-import { createDemoInstallationBundle, DEMO_PRESENTATION } from "./installation-bundle.js";
-import { collectInstallationGarbage, ensurePwaBundle } from "./installer.js";
+import { collectInstallationGarbage } from "./offline-gc.js";
 import { getInstallationMetadata, type InstallationMetadata } from "./installation-store.js";
 import { createPwaRendererHost, type PwaRendererHost } from "./renderer-host.js";
 import { serviceWorkerGate } from "./service-worker-gate.js";
@@ -49,6 +48,8 @@ const state: PwaProductState = {
 
 type Prepare = (generation: string, signal: AbortSignal) => Promise<PwaProductLaunchSelection>;
 let prepareProduct: Prepare | undefined;
+type Demo = () => Promise<PwaProductLaunchSelection>;
+let prepareDemo: Demo | undefined;
 let preparation: AbortController | undefined;
 let started = false;
 let selectedLaunch: PwaProductLaunchSelection | null = null;
@@ -103,16 +104,14 @@ async function selectInstallation(selection: PwaProductLaunchSelection | null): 
   readonly installation: InstallationMetadata;
   readonly presentation: unknown;
 }> {
-  await collectInstallationGarbage();
-  if (selection !== null) {
-    const installation = await getInstallationMetadata(selection.installationId);
-    if (installation?.state !== "complete") throw new Error("Selected PWA installation is unavailable");
-    return Object.freeze({ installation, presentation: selection.presentation });
-  }
-  const bundle = createDemoInstallationBundle();
-  const installation = await ensurePwaBundle(bundle, localStorage.getItem("loomrealm-demo-installation-v1"));
-  localStorage.setItem("loomrealm-demo-installation-v1", installation.installationId);
-  return Object.freeze({ installation, presentation: DEMO_PRESENTATION });
+  // Production installs already attempt GC before download. Never queue a
+  // local launch behind the exclusive maintenance lock during another update.
+  if (prepareDemo) await collectInstallationGarbage();
+  if (!selection && prepareDemo) selection = await prepareDemo();
+  if (!selection) throw Error("Missing installation selection");
+  const installation = await getInstallationMetadata(selection.installationId);
+  if (installation?.state !== "complete") throw new Error("Selected PWA installation is unavailable");
+  return { installation, presentation: selection.presentation };
 }
 
 async function startFreshSession(selection: PwaProductLaunchSelection | null, revision: number): Promise<void> {
@@ -316,10 +315,11 @@ function fail(cause: unknown): void {
   document.documentElement.dataset.loomrealmProduct = "failed";
 }
 
-export function startPwaProduct(prepare?: Prepare): PwaProductControl {
+export function startPwaProduct(prepare?: Prepare, demo?: Demo): PwaProductControl {
   if (started) throw new Error("PWA product already started");
   started = true;
   prepareProduct = prepare;
+  prepareDemo = demo;
   if (prepare && "serviceWorker" in navigator) navigator.serviceWorker.addEventListener("controllerchange", () => {
     lifecycleRevision++;
     preparation?.abort();

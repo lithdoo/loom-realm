@@ -1,111 +1,29 @@
 import { handshake } from "./service-worker-gate.js";
-import { digest, encode, launchPath, parseLaunch } from "./offline-format.mjs";
+import { launchPath, parseLaunch, verifyIdentity } from "./offline-format.mjs";
 import { checkResponse, verifyShell } from "./offline-shell.js";
-import { downloadBundle } from "./bundle-download.js";
-import { collectDownloads } from "./bundle-checkpoints.js";
+import { packDownloader } from "./pack-download.js";
 import {
   change, directory, generation, identity, inspect, lockPrefix, maintenance, scope, sourceFor, usageLock, verified,
-  type Binding, type Snapshot,
+  type Binding, type Snapshot, type InstallationSource,
 } from "./offline-store.js";
 import { listInstallations } from "./installation-store.js";
-import { moduleDirectoryPath } from "./base-path.js";
-import type { PwaInstallationBundleV1 } from "./installation-bundle.js";
-import { ensurePwaBundle, installPwaBundleRecord, reusablePwaInstallation } from "./installer.js";
+import { installIndex } from "./installer.js";
+import { collectInstallationGarbage } from "./offline-gc.js";
 import { startPwaProduct } from "./window-product.js";
 
-interface PwaInstallationBundleFileV1 {
-  readonly formatVersion: 1;
-  readonly bundleId: string;
-  readonly gameEntryText: string;
-  readonly launchManifestText: string;
-  readonly presentation: unknown;
-  readonly executables: readonly {
-    readonly logicalModule: string;
-    readonly mime: "text/javascript" | "application/javascript";
-    readonly source: string;
-    readonly contentVersion: string;
-  }[];
-  readonly content: readonly {
-    readonly databasePath: string;
-    readonly kind: "record" | "group" | "resource";
-    readonly namespace: string;
-    readonly key: string;
-    readonly mime: string;
-    readonly encoding: "base64";
-    readonly body: string;
-  }[];
-}
-
-function decodeBlob(body: string, mime: string): Blob {
-  const binary = atob(body);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return new Blob([buffer], { type: mime });
-}
-
-function storageKey(bundleId: string): string {
-  return "loomrealm-pwa-installation-v1:" + (moduleDirectoryPath() || "/") + ":" + bundleId;
-}
-
-async function loadBundle(snapshot: Snapshot, signal: AbortSignal): Promise<{
-  readonly bundleId: string;
-  readonly presentation: unknown;
-  readonly bundle: PwaInstallationBundleV1;
-}> {
+async function fetchInstallation(snapshot: Snapshot, signal: AbortSignal, source: InstallationSource) {
   const launch = await inspect(snapshot);
-  const bytes = await downloadBundle(snapshot, launch, signal);
-  signal.throwIfAborted();
-  const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as PwaInstallationBundleFileV1;
-  if (value.bundleId !== launch.bundleId || JSON.stringify(value.presentation) !== JSON.stringify(launch.presentation)) {
-    throw Error("PWA launch and bundle disagree");
-  }
-  {
-    // The builder writes {"bundleId":"...",<payload members>} + LF. Replace
-    // the verified prefix in place to hash G + NUL + JSON.stringify(payload).
-    const prefix = encode('{"bundleId":"' + launch.bundleId + '",');
-    const original = new Uint8Array(bytes);
-    if (!prefix.every((byte: number, i: number) => original[i] === byte) || original.at(-1) !== 10) throw Error("Invalid bundle envelope");
-    const head = encode(snapshot.G + "\0{");
-    const start = prefix.length - head.length;
-    original.set(head, start);
-    if ("loomrealm-pwa-sha256-" + await digest(original.subarray(start, -1)) !== launch.bundleId) throw Error("Invalid PWA bundle identity");
-  }
-  if (value.formatVersion !== 1) throw new Error("Unsupported PWA installation bundle version");
-  if (typeof value.bundleId !== "string" || value.bundleId.length === 0) throw new Error("PWA installation bundle identity unavailable");
-  if (typeof value.gameEntryText !== "string" || typeof value.launchManifestText !== "string") {
-    throw new Error("PWA installation bundle manifests unavailable");
-  }
-  if (!Array.isArray(value.executables) || !Array.isArray(value.content)) {
-    throw new Error("PWA installation bundle entries unavailable");
-  }
-  return Object.freeze({
-    bundleId: value.bundleId,
-    presentation: value.presentation,
-    bundle: Object.freeze({
-      formatVersion: 1 as const,
-      gameEntryText: value.gameEntryText,
-      launchManifestText: value.launchManifestText,
-      content: Object.freeze(value.content.map((entry) => {
-        if (entry.encoding !== "base64" || typeof entry.databasePath !== "string") throw new Error("Unsupported PWA Content encoding");
-        return Object.freeze({
-          databasePath: entry.databasePath,
-          kind: entry.kind,
-          namespace: entry.namespace,
-          key: entry.key,
-          mime: entry.mime,
-          body: decodeBlob(entry.body, entry.mime),
-        });
-      })),
-      executables: Object.freeze(value.executables.map((entry) => Object.freeze({
-        logicalModule: entry.logicalModule,
-        mime: entry.mime,
-        body: new Blob([entry.source], { type: entry.mime }),
-      }))),
-    }),
-  });
+  const checkCurrent = async () => {
+    signal.throwIfAborted();
+    const state = await directory();
+    if (launch.offlineRelease ? state.digest !== snapshot.D : !!state.highest) throw Error("Superseded PWA installation");
+  };
+  await collectInstallationGarbage(launch.bundleId, checkCurrent);
+  const download = packDownloader(signal);
+  const index = await download.index(launch.index);
+  if (JSON.stringify(index.presentation) !== JSON.stringify(launch.presentation)) throw Error("Inconsistent PWA presentation");
+  return installIndex(index, { signal, target: launch, write: download.pack, checkCurrent, source });
 }
-
 
 function request(controller: ServiceWorker, type: string) {
   const requestId = crypto.randomUUID();
@@ -143,20 +61,13 @@ async function install(snapshot: Snapshot, signal: AbortSignal) {
   return navigator.locks.request(lockPrefix + source.bundleId, { signal }, async () => {
     if (snapshot.installation && await verified(snapshot)) return snapshot;
     for (const record of await listInstallations()) {
-      if (record.state !== "complete" || record.sourceV1?.bundleId !== source.bundleId) continue;
+      if (record.state !== "complete" || record.sourceV2?.bundleId !== source.bundleId) continue;
       const candidate = { ...snapshot, installation: identity(record) };
       if (await verified(candidate)) return candidate;
     }
-    const loaded = await loadBundle(snapshot, signal);
-    const record = await installPwaBundleRecord(loaded.bundle, signal, source).catch(async error => {
-      if (error instanceof DOMException && error.name === "QuotaExceededError") {
-        await collectDownloads(snapshot.D).catch(console.warn);
-      }
-      throw error;
-    });
+    const record = await fetchInstallation(snapshot, signal, source);
     const installed = { ...snapshot, installation: identity(record) };
     if (!await verified(installed)) throw Error("PWA publication verification failed");
-    await collectDownloads(snapshot.D).catch(console.warn);
     return installed;
   });
 }
@@ -213,7 +124,7 @@ async function offerUpdate(controller: ServiceWorker, binding: Binding, signal: 
   if (signal.aborted || !pending || pending.G === generation) return;
   const launch = await inspect(pending);
   const button = document.createElement("button");
-  button.textContent = "下载更新 (" + Math.ceil(launch.offlineRelease!.bundle.bytes / 1048576) + " MiB)";
+  button.textContent = "下载更新 (" + Math.ceil(launch.packBytes / 1048576) + " MiB)";
   button.style.cssText = "position:fixed;right:1em;bottom:1em;z-index:2147483647";
   document.body.append(button);
   signal.addEventListener("abort", () => button.remove(), { once: true });
@@ -254,17 +165,8 @@ startPwaProduct(async (expected, signal) => {
   }
   const { binding, value } = await readLaunchIdentity(controller, signal);
   if (!value.offlineRelease) {
-    const key = storageKey(value.bundleId);
-    if (documentInstallation && (await directory()).highest) throw Error("PWA release changed. Reopen the product.");
-    let installed = await reusablePwaInstallation(documentInstallation ?? localStorage.getItem(key));
-    if (documentInstallation && !installed) throw Error("Previous PWA installation unavailable");
-    if (!installed) {
-      const loaded = await loadBundle(binding, signal);
-      installed = await ensurePwaBundle(loaded.bundle, localStorage.getItem(key), signal);
-      localStorage.setItem(key, installed.installationId);
-    }
-    documentInstallation = installed.installationId;
-    return { installationId: installed.installationId, presentation: value.presentation };
+    await verifyIdentity(binding.G, value);
+    if ((await directory()).highest) throw Error("PWA release changed. Reopen the product.");
   }
   if (location.search === "?lr-local=1" || location.search === "?lr-trial=1") history.replaceState(null, "", location.pathname);
   await hold(lockPrefix + binding.attempt, signal);
@@ -277,12 +179,13 @@ startPwaProduct(async (expected, signal) => {
   const id = selected.installation!;
   await hold(usageLock(id.installationId), signal);
   await change(state => {
-    if (state.revocation !== binding.revocation) throw Error("PWA installation revoked");
+    if (state.revocation !== binding.revocation || !value.offlineRelease && state.highest) throw Error("PWA installation revoked");
     for (const doc of Object.values(state.clients)) {
       if (doc.attempt === binding.attempt) doc.installation = id;
     }
   });
   documentInstallation = id.installationId;
+  if (!value.offlineRelease) return { installationId: id.installationId, presentation: value.presentation };
   document.documentElement.dataset.loomrealmOffline = binding.mode;
   if (binding.mode === "local") void offerUpdate(controller, binding, signal).catch(console.warn);
   return { installationId: id.installationId, presentation: value.presentation, release: binding.R,

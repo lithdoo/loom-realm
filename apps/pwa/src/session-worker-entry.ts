@@ -22,8 +22,8 @@ session.addEventListener("message", (event: MessageEvent<unknown>) => {
   });
 }, { once: true });
 
-async function verifiedText(rootId: string, reference: { readonly contentVersion: string; readonly size: number }): Promise<string> {
-  const bytes = await readInstallationObject(rootId, reference.contentVersion);
+async function verifiedText(rootId: string, reference: import("./installation-store.js").StoredObjectRef): Promise<string> {
+  const bytes = await readInstallationObject(rootId, reference);
   if (bytes.byteLength !== reference.size) throw new Error("Installation object size mismatch");
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
   const version = `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
@@ -46,8 +46,8 @@ async function start(raw: unknown): Promise<void> {
     async openPublishedInstallation(installationId) {
       const { installation, launch } = await getInstallationLaunch(installationId);
       if (installation?.state !== "complete" || !launch) throw new Error("INSTALLATION_NOT_COMPLETE");
-      if (installation.sourceV1 && (installation.sourceV1.scope !== pwaPath("/") ||
-          installation.sourceV1.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
+      if (installation.sourceV2 && (installation.sourceV2.scope !== pwaPath("/") ||
+          installation.sourceV2.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
       const [gameEntryText, launchManifestText] = await Promise.all([
         verifiedText(installation.rootId, launch.gameEntry),
         verifiedText(installation.rootId, launch.launchManifest),

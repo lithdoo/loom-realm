@@ -186,38 +186,34 @@ export async function buildPwaExecutableIndexV1(
   modules: readonly PwaExecutableModuleSourceV1[],
 ): Promise<readonly PwaExecutableIndexEntryV1[]> {
   if (!Array.isArray(modules) || modules.length === 0) return fail("SUBSYSTEM_MODULE_NOT_FOUND");
-  const sources = new Map<string, PwaExecutableModuleSourceV1>();
-  for (const candidate of modules) {
+  return indexPwaExecutableStreamV1(modules);
+}
+
+/** Consume one source at a time, retaining just its validated graph entry. */
+export async function indexPwaExecutableStreamV1(
+  modules: AsyncIterable<PwaExecutableModuleSourceV1> | Iterable<PwaExecutableModuleSourceV1>,
+): Promise<readonly PwaExecutableIndexEntryV1[]> {
+  const entries = new Map<string, PwaExecutableIndexEntryV1>();
+  for await (const candidate of modules) {
     const value = exactObject(candidate, ["logicalModule", "source", "contentVersion"], "executable module");
     const logicalModule = validatePwaLogicalModule(value.logicalModule);
-    if (typeof value.source !== "string" || !VERSION.test(String(value.contentVersion)) || sources.has(logicalModule)) {
+    if (typeof value.source !== "string" || !VERSION.test(String(value.contentVersion)) || entries.has(logicalModule)) {
       return fail("SUBSYSTEM_MODULE_INVALID");
     }
-    sources.set(logicalModule, { logicalModule, source: value.source, contentVersion: value.contentVersion as string });
-  }
-  const parsed = await Promise.all([...sources.values()].map(parseExecutableModuleSource));
-  const resolved = new Map<string, readonly string[]>();
-  for (const analysis of parsed) {
+    const analysis = await parseExecutableModuleSource(candidate);
     const imports: string[] = [];
     for (const edge of analysis.edges) {
       validateExecutableEdgeSpecifier(edge.specifier);
-      const target = resolveRelativeModule(analysis.module.logicalModule, edge.specifier);
+      const target = resolveRelativeModule(logicalModule, edge.specifier);
       if (!imports.includes(target)) imports.push(target);
     }
-    resolved.set(analysis.module.logicalModule, Object.freeze(imports));
+    entries.set(logicalModule, Object.freeze({ logicalModule, contentVersion: candidate.contentVersion, imports: Object.freeze(imports) }));
   }
-  for (const imports of resolved.values()) {
-    if (imports.some((logicalModule) => !sources.has(logicalModule))) return fail("SUBSYSTEM_MODULE_NOT_FOUND");
+  if (!entries.size) return fail("SUBSYSTEM_MODULE_NOT_FOUND");
+  for (const { imports } of entries.values()) {
+    if (imports.some((logicalModule) => !entries.has(logicalModule))) return fail("SUBSYSTEM_MODULE_NOT_FOUND");
   }
-  const entries: PwaExecutableIndexEntryV1[] = [];
-  for (const module of sources.values()) {
-    entries.push(Object.freeze({
-      logicalModule: module.logicalModule,
-      contentVersion: module.contentVersion,
-      imports: resolved.get(module.logicalModule)!,
-    }));
-  }
-  return Object.freeze(entries);
+  return Object.freeze([...entries.values()]);
 }
 
 export interface PwaRunnerPolicy {

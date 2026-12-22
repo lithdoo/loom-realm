@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { buildPwaBundle, finalizeOfflineRelease, validatePwaBundlePayload } from "../scripts/build-bundle.mjs";
-import { bundlePath as whole, parseLaunch, parseParts, partPath, partsIndex } from "../src/offline-format.mjs";
+import { indexPath, parseLaunch, packPath } from "../src/offline-format.mjs";
 
 test("a serialized generic build can be sealed after writing the product shell", async t => {
   const temp = await mkdtemp(join(tmpdir(), "lr-seal-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const outputDir = join(temp, "build"), bundlePath = join(temp, "in.json");
-  const payload = { formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: {},
+  const payload = { formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: { formatVersion: 1, scripts: [], styles: [] },
     executables: [{ logicalModule: "a", mime: "text/javascript", source: "export {};", contentVersion: "v" }], content: [] };
   assert.throws(() => validatePwaBundlePayload({ ...payload, bundleId: "override" }), /Reserved/);
   await writeFile(bundlePath, JSON.stringify(payload));
@@ -21,7 +21,7 @@ test("a serialized generic build can be sealed after writing the product shell",
   const before = await read();
   const seal = (assets, release = 1) => finalizeOfflineRelease({ product, assets, release });
   for (const path of ["/a.js", "../a.js", "%2e%2e/a.js", "a.js#b", "window.js?v=1", "service-worker.js",
-    "installation-bundle.json", "generation.json", "_lr/a.js", "https://example.com/a.js"]) {
+    "installation-index.json", "packs/file.bin", "generation.json", "_lr/a.js", "https://example.com/a.js"]) {
     await assert.rejects(seal([path]));
   }
   await assert.rejects(seal(["index.html", "index.html"]));
@@ -48,32 +48,23 @@ test("a serialized generic build can be sealed after writing the product shell",
   assert.equal(await read(), final);
 });
 
-test("parts-only sealing preserves bundle identity, fits one copy and checks re-sealing", async t => {
+test("V2 sealing checks the binary packs even on idempotent reseal", async t => {
   const temp = await mkdtemp(join(tmpdir(), "lr-parts-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const outputDir = join(temp, "build"), bundlePath = join(temp, "in.json");
   await writeFile(bundlePath, JSON.stringify({
-    formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: {},
+    formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: { formatVersion: 1, scripts: [], styles: [] },
     executables: [{ logicalModule: "a", mime: "text/javascript", source: "export {};", contentVersion: "v" }],
     content: [], padding: "界".repeat(1500000),
   }));
   const product = await buildPwaBundle({ appId: "parts", outputDir, bundlePath, basePath: "/parts/" });
-  const original = await readFile(join(outputDir, whole));
-  const seal = (assets = []) => finalizeOfflineRelease({ product, assets, release: 1, bundleParts: true });
-  await assert.rejects(seal([partsIndex]), /Reserved/);
+  const seal = () => finalizeOfflineRelease({ product, assets: [], release: 1 });
   await seal();
-  assert.ok(!(await readdir(outputDir)).includes(whole));
-  const raw = await readFile(join(outputDir, "installation-launch.json"), "utf8");
-  const { value } = await parseLaunch(raw, "/parts/");
-  assert.equal(value.bundleId, product.bundleId);
-  const index = await readFile(join(outputDir, partsIndex), "utf8");
-  const hashes = parseParts(index, value.offlineRelease.bundle);
-  assert.equal(hashes.length, 2);
-  const parts = await Promise.all(hashes.map(hash => readFile(join(outputDir, partPath(hash)))));
-  assert.ok(Buffer.concat(parts).equals(original));
-  assert.throws(() => parseParts(index.replace(hashes[0], "../other"), value.offlineRelease.bundle));
   await seal();
-  parts[0][0] ^= 1;
-  await writeFile(join(outputDir, partPath(hashes[0])), parts[0]);
-  await assert.rejects(seal(), /part changed/);
+  const { packs } = JSON.parse(await readFile(join(outputDir, indexPath)));
+  const path = join(outputDir, packPath(packs[0].hash));
+  const bytes = await readFile(path);
+  bytes[0] ^= 1;
+  await writeFile(path, bytes);
+  await assert.rejects(seal(), /pack changed/);
 });

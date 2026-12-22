@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {validatePwaBundlePayload,buildPwaBundle} from '../scripts/build-bundle.mjs';
 import {MAX_CONTENT_ENTRIES,MAX_OBJECT_BYTES,MAX_EXECUTABLE_MODULES,MAX_INSTALLATION_BYTES} from '../src/installation-limits.mjs';
-const fixture=()=>({formatVersion:1,gameEntryText:'{}',launchManifestText:'{}',presentation:{},executables:[{logicalModule:'demo.mjs',mime:'text/javascript',source:'export default 1;',contentVersion:'sha256:test'}],content:[]});
+const fixture=()=>({formatVersion:1,gameEntryText:'{}',launchManifestText:'{}',presentation: { formatVersion: 1, scripts: [], styles: [] },executables:[{logicalModule:'demo.mjs',mime:'text/javascript',source:'export default 1;',contentVersion:'sha256:test'}],content:[]});
 const rows=n=>Array.from({length:n},(_,i)=>({databasePath:'Demo',kind:'record',namespace:'struct.demo',key:'k'+i,mime:'application/json',encoding:'base64',body:'e30='}));
 test('installer content limit accepts 5076 and exact boundary; rejects boundary plus one',()=>{
  const p=fixture();for(const n of [5076,MAX_CONTENT_ENTRIES]){p.content=rows(n);assert.doesNotThrow(()=>validatePwaBundlePayload(p));}p.content=rows(MAX_CONTENT_ENTRIES+1);assert.throws(()=>validatePwaBundlePayload(p),/Content entry limit/);

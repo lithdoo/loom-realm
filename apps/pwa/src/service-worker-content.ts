@@ -3,7 +3,8 @@ import { canonicalDatabasePath, contentLogicalSegment } from "@loomrealm/fsdb/na
 import type { ContentKey } from "./content-buckets.js";
 import {
   createContentObjectReader,
-  markInstallationInvalid,
+  isStoredObjectDamage,
+  retireInstallation,
   openInstallationReader,
   type InstallationMetadata,
   type ContentSelection,
@@ -117,7 +118,7 @@ const pending = new Map<string, Lookup[]>();
 const readContentObject = createContentObjectReader();
 
 async function resolveBatch(batch: Lookup[], { installation, entries }: ContentSelection): Promise<void> {
-  if (!installation || (installation.sourceV1 && installation.sourceV1.scope !== pwaPath("/"))) {
+  if (!installation || (installation.sourceV2 && installation.sourceV2.scope !== pwaPath("/"))) {
     for (const item of batch) item.resolve(problem(404, "INSTALLATION_NOT_FOUND"));
     return;
   }
@@ -127,7 +128,7 @@ async function resolveBatch(batch: Lookup[], { installation, entries }: ContentS
   }
   const { installationId, generation, rootId } = installation;
   if (!entries) {
-    await markInstallationInvalid(installationId, generation, rootId);
+    await retireInstallation(installation);
     for (const item of batch) item.resolve(problem(422, "CONTENT_INTEGRITY_FAILED"));
     return;
   }
@@ -231,13 +232,14 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
   // making two extra full-size copies or reopening the file after verification.
   let bytes: Uint8Array<ArrayBuffer>;
   try {
-    bytes = await readContentObject(installation.rootId, entry.contentVersion);
-  } catch {
-    await markInstallationInvalid(installation.installationId, installation.generation, installation.rootId);
+    bytes = await readContentObject(installation.rootId, entry);
+  } catch (error) {
+    if (!isStoredObjectDamage(error)) throw error;
+    await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }
   if (bytes.byteLength !== entry.size || await sha256(bytes) !== entry.contentVersion) {
-    await markInstallationInvalid(installation.installationId, installation.generation, installation.rootId);
+    await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }
 
