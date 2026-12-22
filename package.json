@@ -92,7 +92,8 @@
     "vite": "6.4.6",
     "vue": "3.5.46",
     "@vue/server-renderer": "3.5.46",
-    "source-map-js": "1.2.4"
+    "source-map-js": "1.2.4",
+    "parse5": "8.1.1"
   },
   "version": "0.1.0-beta.7",
   "license": "UNLICENSED"
