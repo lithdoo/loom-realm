@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/renderer",
-  "version": "0.1.0-beta.7",
+  "version": "0.1.0-beta.8",
   "type": "module",
   "description": "Minimal LoomRealm Renderer role authority holder.",
   "main": "./dist/index.js",
@@ -34,12 +34,12 @@
     "test": "npm run build && node --test"
   },
   "dependencies": {
-    "@loomrealm/foundation": "0.1.0-beta.7",
-    "@loomrealm/fsdb": "0.1.0-beta.7",
-    "@loomrealm/data": "0.1.0-beta.7",
-    "@loomrealm/platform-ports": "0.1.0-beta.7",
-    "@loomrealm/renderer-control": "0.1.0-beta.7",
-    "@loomrealm/wire": "0.1.0-beta.7"
+    "@loomrealm/foundation": "0.1.0-beta.8",
+    "@loomrealm/fsdb": "0.1.0-beta.8",
+    "@loomrealm/data": "0.1.0-beta.8",
+    "@loomrealm/platform-ports": "0.1.0-beta.8",
+    "@loomrealm/renderer-control": "0.1.0-beta.8",
+    "@loomrealm/wire": "0.1.0-beta.8"
   },
   "devDependencies": {
     "typescript": "^5.5.0"

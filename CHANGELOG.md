@@ -6,6 +6,12 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.8 - 2026-12-22
+
+- **Breaking PWA installation change.** Rebuild the shell, Service Worker and game assets together. Deploy the complete V2 output at a fresh scope outside the old registration. Users need an online installation. Old installations and checkpoints remain on disk and cannot be reused.
+- Installation V2 replaces single-file bundles and optional split delivery with a verified index and content-addressed packs. Interrupted downloads resume at pack boundaries. Updates copy verified unchanged packs locally and keep the confirmed version available.
+- `@loomrealm/game-launcher-pwa` adds `indexPwaExecutableStreamV1` for indexing one executable source at a time.
+
 ## 0.1.0-beta.7 - 2026-12-20
 
 - `game-controls-input` now supports `initial-gamepad-press="emit"` for browsers that hide controllers until the first press. The default baseline, focus rescans and reconnect behavior are unchanged.

@@ -1,6 +1,6 @@
 {
   "name": "@loomrealm/pwa",
-  "version": "0.1.0-beta.7",
+  "version": "0.1.0-beta.8",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,25 +13,25 @@
     "build:bundle": "npm run build -w @loomrealm/fsdb -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm-game/common-controls -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && node scripts/build-bundle.mjs"
   },
   "dependencies": {
-    "@loomrealm-game/common-controls": "0.1.0-beta.7",
-    "@loomrealm/data": "0.1.0-beta.7",
-    "@loomrealm/foundation": "0.1.0-beta.7",
-    "@loomrealm/fsdb": "0.1.0-beta.7",
-    "@loomrealm/game-package": "0.1.0-beta.7",
-    "@loomrealm/game-launcher-pwa": "0.1.0-beta.7",
-    "@loomrealm/main": "0.1.0-beta.7",
-    "@loomrealm/platform-ports": "0.1.0-beta.7",
-    "@loomrealm/shared-state": "0.1.0-beta.7",
-    "@loomrealm/session-events": "0.1.0-beta.7",
-    "@loomrealm/renderer": "0.1.0-beta.7",
-    "@loomrealm/subsystem": "0.1.0-beta.7",
-    "@loomrealm/wire": "0.1.0-beta.7",
+    "@loomrealm-game/common-controls": "0.1.0-beta.8",
+    "@loomrealm/data": "0.1.0-beta.8",
+    "@loomrealm/foundation": "0.1.0-beta.8",
+    "@loomrealm/fsdb": "0.1.0-beta.8",
+    "@loomrealm/game-package": "0.1.0-beta.8",
+    "@loomrealm/game-launcher-pwa": "0.1.0-beta.8",
+    "@loomrealm/main": "0.1.0-beta.8",
+    "@loomrealm/platform-ports": "0.1.0-beta.8",
+    "@loomrealm/shared-state": "0.1.0-beta.8",
+    "@loomrealm/session-events": "0.1.0-beta.8",
+    "@loomrealm/renderer": "0.1.0-beta.8",
+    "@loomrealm/subsystem": "0.1.0-beta.8",
+    "@loomrealm/wire": "0.1.0-beta.8",
     "@noble/hashes": "2.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@loomrealm/desktop": "0.1.0-beta.7",
-    "@loomrealm/game-launcher-hostra": "0.1.0-beta.7",
+    "@loomrealm/desktop": "0.1.0-beta.8",
+    "@loomrealm/game-launcher-hostra": "0.1.0-beta.8",
     "esbuild": "0.25.9",
     "playwright": "1.63.0",
     "typescript": "^5.5.0"
