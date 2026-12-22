@@ -10,6 +10,12 @@ import { pwaBundleId } from "../scripts/pwa-bundle-id.mjs";
 import { indexPath, packPath, wire } from "../src/offline-format.mjs";
 import { build } from "./helpers/offline-product.mjs";
 
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function site(t) {
   const root = await mkdtemp(join(tmpdir(), "lr-download-"));
   let context;
@@ -110,7 +116,7 @@ test("interrupted staging survives restart, skips good packs and repairs same-si
   const host = await site(t);
   host.product = await build(host.root, "game", 1, "resume", { large: true });
   const { packs } = await index(host);
-  const paused = Promise.withResolvers();
+  const paused = deferred();
   host.respond = (res, bytes) => {
     if (host.requests.length === 3) return paused.resolve();
     res.end(bytes);
@@ -239,7 +245,7 @@ test("a running update cannot block local launch behind installation GC", { time
   host.product = await build(host.root, "game", 1, "old");
   const old = await state(await host.open(), "confirmed");
   host.product = await build(host.root, "game", 2, "next", { large: true });
-  const stalled = Promise.withResolvers();
+  const stalled = deferred();
   host.respond = (res, bytes) => {
     host.respond = undefined;
     stalled.resolve(() => res.end(bytes));
@@ -294,7 +300,7 @@ test("an update superseded during a pack stops before its next request", { timeo
   host.product = await build(host.root, "game", 2, "superseded", { large: true });
   const { packs } = await index(host);
   const replacement = await build(host.root, "game", 3, "latest");
-  const stalled = Promise.withResolvers();
+  const stalled = deferred();
   host.respond = (res, bytes) => {
     host.respond = undefined;
     stalled.resolve(() => res.end(bytes));
