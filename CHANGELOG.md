@@ -6,6 +6,10 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.9 - 2026-12-23
+
+- `@loomrealm/data` reduces temporary allocations when decoding incoming render patches. Outbound validation, public APIs and the wire format are unchanged. No caller changes are required.
+
 ## 0.1.0-beta.8 - 2026-12-22
 
 - **Breaking PWA installation change.** Rebuild the shell, Service Worker and game assets together. Deploy the complete V2 output at a fresh scope outside the old registration. Users need an online installation. Old installations and checkpoints remain on disk and cannot be reused.
