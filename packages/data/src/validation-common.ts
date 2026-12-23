@@ -1,3 +1,4 @@
+import { parseJsonText } from "@loomrealm/wire";
 import type { JsonObject, JsonValue } from "@loomrealm/wire";
 import type { DataProtocolFamily } from "./model.js";
 
@@ -147,4 +148,38 @@ export function utf8LexicalLess(left: string, right: string): boolean {
     const bc = b.value.codePointAt(0) ?? 0;
     if (ac !== bc) return ac < bc;
   }
+}
+
+export function protocolFamilyOfType(type: string): DataProtocolFamily {
+  if (type.startsWith("render.")) return "render";
+  if (type === "viewport.state") return "viewport";
+  if (type.startsWith("presentation.")) return "presentation";
+  return "profile";
+}
+
+function familyOfParsedRoot(root: JsonValue): DataProtocolFamily {
+  if (root === null || typeof root !== "object" || Array.isArray(root)) return "profile";
+  const type = (root as Readonly<Record<string, JsonValue>>).type;
+  return typeof type === "string" ? protocolFamilyOfType(type) : "profile";
+}
+
+export function parseProfileText(raw: string): JsonValue {
+  if (typeof raw !== "string") fail("profile", "carrier application unit must be string");
+  let parsed: JsonValue;
+  let invalidScalar = false;
+  try {
+    parsed = parseJsonText(raw, (value) => {
+      if (invalidScalar) return;
+      try {
+        scalarString(value, "profile", "string", true);
+      } catch (cause) {
+        if (!(cause instanceof DataProtocolError)) throw cause;
+        invalidScalar = true;
+      }
+    });
+  } catch (cause) {
+    fail("profile", `invalid JSON: ${String(cause)}`);
+  }
+  if (invalidScalar) fail(familyOfParsedRoot(parsed), "string has invalid Unicode scalar sequence");
+  return parsed;
 }

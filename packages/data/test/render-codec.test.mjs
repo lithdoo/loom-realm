@@ -183,3 +183,21 @@ test("outbound accepts valid global JSON depth over the historical 64 cap", asyn
   assert.equal(harness.sent.length, 1);
   await harness.peer.close();
 });
+
+test("fresh patch fields reject unknown members and strict outgoing deltas never invoke getters", async () => {
+  const { decodeForRole, encodeForRole } = await import("../dist/profile-codec.js");
+  const delta = { set: { elapsed: "3" } };
+  const update = { op: "update", key: "k", attrs: delta };
+  const patch = { type: "render.patch", domainId: "d", baseRevision: 1, revision: 2, ops: [update] };
+  assert.deepEqual(decodeForRole(JSON.stringify(patch), "renderer"), patch);
+  for (const target of [patch, update, delta]) {
+    Object.defineProperty(target, "__proto__", { value: 1, configurable: true, enumerable: true });
+    assert.throws(() => decodeForRole(JSON.stringify(patch), "renderer"),
+      { protocol: "render", message: "unknown member: __proto__" });
+    delete target.__proto__;
+  }
+  let reads = 0;
+  Object.defineProperty(delta, "remove", { enumerable: true, get() { reads++; return ["x"]; } });
+  assert.throws(() => encodeForRole(patch, "subsystem"), /enumerable data property: remove/);
+  assert.equal(reads, 0);
+});

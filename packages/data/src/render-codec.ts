@@ -1,5 +1,6 @@
 import type { JsonObject } from "@loomrealm/wire";
 import type {
+  RendererDataMessageV3,
   RenderDomainsV1,
   RenderEventV1,
   RenderPatchV1,
@@ -10,6 +11,7 @@ import {
   exact,
   fail,
   object,
+  parseProfileText,
   positiveSafe,
   scalarString,
   signedSafe,
@@ -72,8 +74,30 @@ function nullableRenderId(v: unknown, label: string): void {
   if (v !== null) renderId(v, label);
 }
 
-function stringDelta(raw: unknown, json: boolean): void {
-  const d = exact(raw, [], ["set", "remove"], "render");
+const patchRequired = ["type", "domainId", "baseRevision", "revision", "ops"];
+const patchOptional = ["zIndex"];
+const updateRequired = ["op", "key"];
+const updateOptional = ["attrs", "data"];
+const deltaRequired: readonly string[] = [];
+const deltaOptional = ["set", "remove"];
+
+// Only called on the fresh parse below, before control leaves this module.
+// JSON objects have enumerable own data properties and no symbols.
+const parsedExact: typeof exact = (value, required, optional, protocol) => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    fail(protocol, "expected plain JSON object");
+  }
+  for (const key of Object.keys(value)) {
+    if (!required.includes(key) && !optional.includes(key)) fail(protocol, `unknown member: ${key}`);
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) fail(protocol, `missing required member: ${key}`);
+  }
+  return value as JsonObject;
+};
+
+function stringDelta(raw: unknown, json: boolean, check: typeof exact): void {
+  const d = check(raw, deltaRequired, deltaOptional, "render");
   if (d.set === undefined && d.remove === undefined) fail("render", "empty delta");
   let nonempty = false;
   if (d.set !== undefined) {
@@ -105,7 +129,7 @@ function stringDelta(raw: unknown, json: boolean): void {
   if (!nonempty) fail("render", "empty delta");
 }
 
-function renderOp(raw: unknown): void {
+function renderOp(raw: unknown, check: typeof exact): void {
   const base = object(raw, "render", "op");
   const op = base.op;
   if (op === "insert") {
@@ -122,11 +146,12 @@ function renderOp(raw: unknown): void {
     nullableRenderId(p.parentKey, "parentKey");
     nullableRenderId(p.beforeKey, "beforeKey");
   } else if (op === "update") {
-    const p = exact(base, ["op", "key"], ["attrs", "data"], "render");
+    const p = check(base, updateRequired, updateOptional, "render");
     renderId(p.key, "key");
     if (p.attrs === undefined && p.data === undefined) fail("render", "empty update");
-    if (p.attrs !== undefined) stringDelta(p.attrs, false);
-    if (p.data !== undefined) stringDelta(p.data, true);
+    // An inherited optional member is not part of the parsed tree.
+    if (p.attrs !== undefined) stringDelta(p.attrs, false, check === parsedExact && Object.hasOwn(p, "attrs") ? check : exact);
+    if (p.data !== undefined) stringDelta(p.data, true, check === parsedExact && Object.hasOwn(p, "data") ? check : exact);
   } else {
     fail("render", "unknown patch op");
   }
@@ -156,7 +181,23 @@ export function validateRenderSnapshot(raw: unknown): RenderSnapshotV1 {
 }
 
 export function validateRenderPatch(raw: unknown): RenderPatchV1 {
-  const p = exact(raw, ["type", "domainId", "baseRevision", "revision", "ops"], ["zIndex"], "render");
+  return checkPatch(raw, exact);
+}
+
+export function decodeProfileText(
+  raw: string,
+  validateOther: (value: unknown) => RendererDataMessageV3,
+): RendererDataMessageV3 {
+  const value = parseProfileText(raw);
+  if (value !== null && typeof value === "object" && !Array.isArray(value) &&
+      Object.hasOwn(value, "type") && (value as JsonObject).type === "render.patch") {
+    return checkPatch(value, parsedExact);
+  }
+  return validateOther(value);
+}
+
+function checkPatch(raw: unknown, check: typeof exact): RenderPatchV1 {
+  const p = check(raw, patchRequired, patchOptional, "render");
   if (p.type !== "render.patch") fail("render", "wrong type");
   renderId(p.domainId, "domainId");
   const base = positiveSafe(p.baseRevision, "render", "baseRevision");
@@ -167,7 +208,7 @@ export function validateRenderPatch(raw: unknown): RenderPatchV1 {
   if (p.zIndex !== undefined) signedSafe(p.zIndex, "render", "zIndex");
   const ops = array(p.ops, "render", "ops");
   if (ops.length === 0 && p.zIndex === undefined) fail("render", "empty patch");
-  for (const op of ops) renderOp(op);
+  for (const op of ops) renderOp(op, check);
   return p as unknown as RenderPatchV1;
 }
 
