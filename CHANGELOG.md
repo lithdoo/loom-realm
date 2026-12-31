@@ -6,6 +6,14 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.10 - 2027-01-01
+
+- Updated the Desktop and Hostra launcher dependency on `ws` to 8.23.4 for GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
+- **Breaking changes.** Upgrade all LoomRealm dependencies together and rebuild both ends of each transport. The new framing, host contracts and PWA Installation V3 do not support mixed versions. Rebuild the shell, Service Worker and assets together and plan a fresh installation.
+- Products now decide content budgets, update checks, download and activation timing, persistence requests and presentation. The PWA installer verifies paged indexes and streamed packs, supports pause and resume, and keeps the confirmed installation available when an update fails.
+- Desktop, Content, Session Events and Shared State handle cancellation, disconnects and backpressure across large transfers. Reusable controls separate optional settings from input, and multiple forms can share a frame.
+- The repository now selects tests by affected capability, shares builds across suites and includes stability cases in `npm run test:regression`. See the [test strategy](doc/30-development/testing.md) for the new commands.
+
 ## 0.1.0-beta.9 - 2026-12-23
 
 - `@loomrealm/data` reduces temporary allocations when decoding incoming render patches. Outbound validation, public APIs and the wire format are unchanged. No caller changes are required.
