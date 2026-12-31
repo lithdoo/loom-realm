@@ -41,3 +41,7 @@ Main 仍必须验证 Frame ownership、栈顶、`active` lifecycle 与调用方 
 `renderer.state` 只发布 revision 严格递增的完整快照。Main 保持最多一个在途 publication，并只保留最新 pending snapshot；participant replacement、retire 与 stale terminal 继续 fail closed。
 
 Data authority 的 current production profile 是 `loomrealm.renderer-data/3`。Control v2 的 `dataProfile: string` 可发布该 identity，无需修改 Control wire schema。
+
+## 物理分片与快照
+
+Hello 与 State 的快照保持完整的身份、唯一性、关联和版本校验。产品决定运行时、栈和授权条目的规模。大快照按序分片，接收端仅在所有片段完整并验证通过后安装快照。传输途中断开时，不得安装部分状态。

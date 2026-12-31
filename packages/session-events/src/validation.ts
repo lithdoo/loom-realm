@@ -1,29 +1,17 @@
 import {
   WireValidationError,
   assertJsonValue,
-  stringifyJson,
+  jsonByteLength,
   utf8ByteLength,
   type JsonObject,
   type JsonValue,
 } from "@loomrealm/wire";
 import { sessionEventError } from "./failure.js";
 
-export const SESSION_EVENT_LIMITS = Object.freeze({
-  channelBytes: 256,
-  typeBytes: 128,
-  payloadBytes: 256 * 1024,
-  payloadDepth: 64,
-  channelsPerSubscription: 64,
-  subscriptionsPerClient: 64,
-  pendingEventsPerSubscription: 64,
-  pendingBytesPerSubscription: 8 * 1024 * 1024,
-} as const);
-
 export interface ValidatedSessionEventInput {
   readonly channel: string;
   readonly type: string;
   readonly payload: JsonValue;
-  readonly payloadBytes: number;
 }
 
 function ownDataValue(object: object, key: string): unknown {
@@ -51,7 +39,6 @@ export function isUnicodeScalarString(value: unknown): value is string {
 
 function validateText(
   value: unknown,
-  maximumBytes: number,
   path: readonly (string | number)[],
   label: string,
 ): string {
@@ -64,9 +51,6 @@ function validateText(
       throw sessionEventError("INVALID_REQUEST", `Forbidden ${label} character`, path);
     }
   }
-  if (utf8ByteLength(value) > maximumBytes) {
-    throw sessionEventError("LIMIT_EXCEEDED", `${label} is too large`, path);
-  }
   return value;
 }
 
@@ -74,14 +58,14 @@ export function validateChannel(
   value: unknown,
   path: readonly (string | number)[] = ["channel"],
 ): string {
-  return validateText(value, SESSION_EVENT_LIMITS.channelBytes, path, "Session Event channel");
+  return validateText(value, path, "Session Event channel");
 }
 
 export function validateEventType(
   value: unknown,
   path: readonly (string | number)[] = ["type"],
 ): string {
-  return validateText(value, SESSION_EVENT_LIMITS.typeBytes, path, "Session Event type");
+  return validateText(value, path, "Session Event type");
 }
 
 function targetFor(value: JsonObject | readonly JsonValue[]): JsonObject | JsonValue[] {
@@ -133,7 +117,6 @@ export function snapshotJsonValue(value: JsonValue): JsonValue {
 
 export function validateAndSnapshotPayload(value: unknown): {
   readonly value: JsonValue;
-  readonly encodedBytes: number;
 } {
   try {
     assertJsonValue(value);
@@ -141,31 +124,7 @@ export function validateAndSnapshotPayload(value: unknown): {
     const path = error instanceof WireValidationError ? error.path : [];
     throw sessionEventError("INVALID_REQUEST", "Expected a JsonValue", ["payload", ...path]);
   }
-  let depth = 0;
-  const stack: Array<{ readonly value: JsonValue; readonly depth: number }> = [
-    { value: value as JsonValue, depth: 0 },
-  ];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current.value === null || typeof current.value !== "object") continue;
-    const containerDepth = current.depth + 1;
-    depth = Math.max(depth, containerDepth);
-    if (depth > SESSION_EVENT_LIMITS.payloadDepth) {
-      throw sessionEventError("LIMIT_EXCEEDED", "Session Event payload depth exceeded", ["payload"]);
-    }
-    const children = Array.isArray(current.value)
-      ? current.value
-      : Object.values(current.value);
-    for (const child of children) stack.push({ value: child, depth: containerDepth });
-  }
-  const encodedBytes = utf8ByteLength(stringifyJson(value as JsonValue));
-  if (encodedBytes > SESSION_EVENT_LIMITS.payloadBytes) {
-    throw sessionEventError("LIMIT_EXCEEDED", "Session Event payload is too large", ["payload"]);
-  }
-  return Object.freeze({
-    value: snapshotJsonValue(value as JsonValue),
-    encodedBytes,
-  });
+  return Object.freeze({ value: snapshotJsonValue(value) });
 }
 
 export function validatePublish(
@@ -178,7 +137,6 @@ export function validatePublish(
     channel: validateChannel(channel),
     type: validateEventType(type),
     payload: detached.value,
-    payloadBytes: detached.encodedBytes,
   });
 }
 
@@ -186,11 +144,8 @@ export function validateChannels(raw: unknown): readonly string[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw sessionEventError("INVALID_REQUEST", "Expected a non-empty channel array", ["channels"]);
   }
-  if (raw.length > SESSION_EVENT_LIMITS.channelsPerSubscription) {
-    throw sessionEventError("LIMIT_EXCEEDED", "Too many subscription channels", ["channels"]);
-  }
   const seen = new Set<string>();
-  const channels = raw.map((entry, index) => {
+  const channels = Array.from(raw, (entry, index) => {
     const channel = validateChannel(entry, ["channels", index]);
     if (seen.has(channel)) {
       throw sessionEventError("INVALID_REQUEST", "Duplicate subscription channel", ["channels", index]);
@@ -208,6 +163,6 @@ export function eventLogicalBytes(event: {
   readonly source: { readonly subsystemKey: string };
 }): number {
   return utf8ByteLength(event.channel) + utf8ByteLength(event.type) +
-    utf8ByteLength(stringifyJson(event.payload)) +
+    jsonByteLength(event.payload) +
     utf8ByteLength(event.source.subsystemKey);
 }

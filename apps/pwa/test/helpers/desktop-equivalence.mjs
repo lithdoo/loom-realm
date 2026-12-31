@@ -10,7 +10,7 @@ import { createSessionEventHub } from "@loomrealm/session-events";
 import { createRendererControlHolder } from "@loomrealm/renderer";
 import { inspectRendererRenderForQualification } from "../../../../packages/renderer/dist/internal/render-qualification.js";
 import { createDesktopContentService, DesktopDataConnectionBroker, prepareDesktopContentView } from "../../../desktop/dist/index.js";
-import { DEMO_EXECUTABLE } from "../../dist/types/demo-installation.js";
+import { DEMO_EXECUTABLE } from "../../../../examples/pwa-demo/executable.mjs";
 
 const runnerPolicy = Object.freeze({ helloDeadlineMs: 5_000, frameDeadlineMs: 5_000, terminalCleanupDeadlineMs: 250, terminationGraceMs: 100 });
 const mainPolicy = Object.freeze({ runtimeBootstrapDeadlineMs: 5_000, frameDeadlineMs: 5_000, shutdownDeadlineMs: 2_000, terminationDeadlineMs: 1_000 });

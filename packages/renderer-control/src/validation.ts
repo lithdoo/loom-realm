@@ -1,10 +1,8 @@
 import {
   assertJsonValue,
   decodeJsonRpcMessage,
-  jsonDepth,
   parseJsonText,
   stringifyJson,
-  utf8ByteLength,
   type JsonRpcMessage,
   type JsonValue,
 } from "@loomrealm/wire";
@@ -15,10 +13,6 @@ import type {
   RendererHelloParamsV2,
   RendererRuntimeStateV2,
 } from "./model.js";
-
-const MESSAGE_BYTES = 1_048_576;
-const MAX_DEPTH = 64;
-const MAX_MEMBERS = 16_384;
 
 export class RendererControlProfileError extends TypeError {}
 
@@ -46,8 +40,8 @@ function exact(
     if (!allowed.has(key)) fail(`Unexpected ${key}`);
 }
 
-function text(value: unknown, name: string, max: number, ascii = false): string {
-  if (typeof value !== "string" || value.length === 0 || utf8ByteLength(value) > max)
+function text(value: unknown, name: string, ascii = false): string {
+  if (typeof value !== "string" || value.length === 0)
     fail(`Invalid ${name}`);
   for (let i = 0; i < value.length; i += 1) {
     const unit = value.charCodeAt(i);
@@ -68,7 +62,10 @@ function positiveSafe(value: unknown, name: string): number {
 }
 
 function array(value: unknown, name: string): readonly unknown[] {
-  if (!Array.isArray(value) || value.length > MAX_MEMBERS) fail(`Invalid ${name}`);
+  if (!Array.isArray(value)) fail(`Invalid ${name}`);
+  for (let i = 0; i < value.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, i)) fail(`Invalid ${name}`);
+  }
   return value;
 }
 
@@ -82,7 +79,7 @@ function runtime(raw: unknown): RendererRuntimeStateV2 {
   const state = value.state;
   if (!["declared", "starting", "connected", "identified", "ready", "stopping", "stopped", "failed"].includes(state as string))
     fail("Invalid runtime state");
-  return frozen({ subsystemKey: text(value.subsystemKey, "subsystemKey", 256), state: state as RendererRuntimeStateV2["state"] });
+  return frozen({ subsystemKey: text(value.subsystemKey, "subsystemKey"), state: state as RendererRuntimeStateV2["state"] });
 }
 
 function frame(raw: unknown): RendererFrameStateV2 {
@@ -95,20 +92,20 @@ function frame(raw: unknown): RendererFrameStateV2 {
   const hasActivation = Object.prototype.hasOwnProperty.call(value, "activationId");
   if (active !== hasActivation) fail("Invalid frame activation relation");
   return frozen({
-    frameId: text(value.frameId, "frameId", 128),
-    subsystemKey: text(value.subsystemKey, "subsystemKey", 256),
+    frameId: text(value.frameId, "frameId"),
+    subsystemKey: text(value.subsystemKey, "subsystemKey"),
     lifecycle: lifecycle as RendererFrameStateV2["lifecycle"],
-    ...(active ? { activationId: text(value.activationId, "activationId", 128) } : {}),
+    ...(active ? { activationId: text(value.activationId, "activationId") } : {}),
   });
 }
 
 function dataAuthority(raw: unknown): RendererDataAuthorityV2 {
   const value = plain(raw, "dataAuthority");
   exact(value, ["subsystemKey", "generation", "dataProfile"]);
-  const dataProfile = text(value.dataProfile, "dataProfile", 256, true);
+  const dataProfile = text(value.dataProfile, "dataProfile", true);
   if (dataProfile !== "loomrealm.renderer-data/3") fail("Unsupported dataProfile");
   return frozen({
-    subsystemKey: text(value.subsystemKey, "subsystemKey", 256),
+    subsystemKey: text(value.subsystemKey, "subsystemKey"),
     generation: positiveSafe(value.generation, "generation"),
     dataProfile,
   });
@@ -142,7 +139,7 @@ export function validateRendererAuthoritySnapshotV2(raw: unknown): RendererAutho
     dataKeys.add(item.subsystemKey);
   }
   return frozen({
-    sessionId: text(value.sessionId, "sessionId", 128),
+    sessionId: text(value.sessionId, "sessionId"),
     revision: positiveSafe(value.revision, "revision"),
     runtimes: frozen(runtimes),
     stack: frozen(stack),
@@ -154,7 +151,7 @@ export function validateRendererHelloParamsV2(raw: unknown): RendererHelloParams
   const value = plain(raw, "renderer.hello params");
   exact(value, ["rendererControlToken", "protocolVersions"]);
   const versions = array(value.protocolVersions, "protocolVersions");
-  if (versions.length < 1 || versions.length > 16) fail("Invalid protocolVersions");
+  if (versions.length < 1) fail("Invalid protocolVersions");
   const seen = new Set<number>();
   const checked = versions.map((item) => {
     const version = positiveSafe(item, "protocolVersion");
@@ -162,33 +159,17 @@ export function validateRendererHelloParamsV2(raw: unknown): RendererHelloParams
     seen.add(version);
     return version;
   });
-  return frozen({ rendererControlToken: text(value.rendererControlToken, "rendererControlToken", 4096), protocolVersions: frozen(checked) });
-}
-
-function measureContainers(value: JsonValue): void {
-  if (jsonDepth(value) > MAX_DEPTH) fail("JSON depth exceeds limit");
-  const stack: JsonValue[] = [value];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current === null || typeof current !== "object") continue;
-    const children = Array.isArray(current) ? current : Object.values(current);
-    if (children.length > MAX_MEMBERS) fail("JSON member limit exceeded");
-    stack.push(...children);
-  }
+  return frozen({ rendererControlToken: text(value.rendererControlToken, "rendererControlToken"), protocolVersions: frozen(checked) });
 }
 
 export function encodeRendererControlMessage(value: JsonValue): string {
   assertJsonValue(value);
-  measureContainers(value);
-  const result = stringifyJson(value);
-  if (utf8ByteLength(result) > MESSAGE_BYTES) fail("Renderer Control message exceeds byte limit");
-  return result;
+  return stringifyJson(value);
 }
 
 export function decodeRendererControlMessage(textValue: unknown): JsonRpcMessage {
-  if (typeof textValue !== "string" || utf8ByteLength(textValue) > MESSAGE_BYTES) fail("Invalid Renderer Control message");
+  if (typeof textValue !== "string") fail("Invalid Renderer Control message");
   const value = parseJsonText(textValue);
-  measureContainers(value);
   return decodeJsonRpcMessage(value);
 }
 

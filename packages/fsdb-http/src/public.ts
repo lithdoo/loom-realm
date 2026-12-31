@@ -3,6 +3,7 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import { isIP } from "node:net";
 import { isAbsolute, resolve } from "node:path";
 import type { Duplex } from "node:stream";
+import { finished } from "node:stream/promises";
 import { FsdbResolutionError, SourceUnavailableError, openFsdb, type FsdbDatabase, type OpenFsdbOptions } from "@loomrealm/fsdb";
 import { dispatchFsdb, errorResponse, makeHandler } from "./http.js";
 import { BadTargetError, parseRootTarget } from "./router.js";
@@ -97,7 +98,7 @@ export async function serveFsdb(options: ServeFsdbOptions): Promise<FsdbHttpServ
   const server = createServer((req, res) => {
     req.resume();
     if (!admitting) return errorResponse(res, 503);
-    const work = (async () => {
+    const dispatch = (async () => {
       let route;
       try { route = parseRootTarget(req.url); }
       catch (error) { return errorResponse(res, error instanceof BadTargetError ? 400 : 500); }
@@ -111,6 +112,8 @@ export async function serveFsdb(options: ServeFsdbOptions): Promise<FsdbHttpServ
       if (!res.headersSent) errorResponse(res, failureStatus(error));
       else res.destroy();
     });
+    // Buffer responses may still be flushing after their handler returns.
+    const work = Promise.allSettled([dispatch, finished(res, { cleanup: true })]).then(() => {});
     inflight.add(work);
     void work.finally(() => inflight.delete(work));
   });
@@ -147,6 +150,9 @@ export async function serveFsdb(options: ServeFsdbOptions): Promise<FsdbHttpServ
             }))
           : Promise.resolve();
         await Promise.allSettled([...inflight]);
+        // A partial header never reaches the request listener. Such sockets
+        // have no admitted read to drain and cannot keep shutdown waiting.
+        server.closeAllConnections();
         await Promise.allSettled([...opening.values()]);
         await Promise.all([...owned].map((db) => db.close()));
         await Promise.all([closeRequest, serverClosed]);

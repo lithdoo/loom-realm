@@ -4,15 +4,15 @@ LoomRealm is currently a Beta-stage, all-rights-reserved project. A pull request
 
 ## Development
 
-Use Node.js 20 or 24 and the repository-pinned npm version.
+Use Node.js 20 or 24 and the repository-pinned npm version. Check the [testing strategy](doc/30-development/testing.md) for Chromium and Hostra prerequisites.
 
 ```sh
 corepack enable npm
 npm ci
 npm run docs:check
-node --test test/ci-architecture.test.mjs
+npm test
 ```
 
-Run the capability gate nearest to the changed authority or product boundary. Before changing publishable packages, also run `npm run release:check`. See the [development workflow](doc/30-development/development-workflow.md) and [testing strategy](doc/30-development/testing.md).
+`npm test` selects tests from local changes. Use `npm run test:scope -- shared-state session-events` to combine related areas or `npm run test:regression` for the full local suite. Before changing publishable packages, also run `npm run release:check`. See the [development workflow](doc/30-development/development-workflow.md).
 
 Keep commits scoped, update current documentation with behavior changes, and never commit generated `dist`, release artifacts, secrets, or private fixture data.

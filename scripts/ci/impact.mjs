@@ -101,7 +101,12 @@ export function classifyPaths(paths) {
       continue;
     }
 
-    if (path.startsWith("packages/fsdb/") || path.startsWith("packages/fsdb-http/")) {
+    if (path.startsWith("packages/fsdb/")) {
+      setAllCode(impact);
+      continue;
+    }
+
+    if (path.startsWith("packages/fsdb-http/")) {
       impact.code = true;
       impact.core = true;
       impact.content = true;
@@ -131,7 +136,12 @@ export function classifyPaths(paths) {
       continue;
     }
 
-    if (path.startsWith("apps/pwa/")) {
+    if (path.startsWith("game-libs/game-common-controls/") || path.startsWith("packages/render-internal/")) {
+      setAllCode(impact);
+      continue;
+    }
+
+    if (path.startsWith("apps/pwa/") || path.startsWith("examples/pwa-demo/")) {
       impact.code = true;
       impact.pwa = true;
       continue;
@@ -173,6 +183,7 @@ export function classifyPaths(paths) {
     if (path.startsWith("test/game-common-controls-input-v1/") || path.startsWith("test/render-update-v1/")) {
       impact.code = true;
       impact.core = true;
+      impact.presentation = true;
       continue;
     }
 
@@ -189,10 +200,10 @@ export function classifyPaths(paths) {
 }
 
 function changedPaths(base, head) {
-  const output = execFileSync("git", ["diff", "--name-only", `${base}...${head}`], {
+  const output = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`], {
     encoding: "utf8",
   });
-  return output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return output.split("\0").filter(Boolean);
 }
 
 function emit(impact, paths) {

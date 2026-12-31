@@ -1,3 +1,4 @@
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { MessageCarrier } from "@loomrealm/foundation";
 import {
   JsonTextSyntaxError,
@@ -89,12 +90,9 @@ export function validateInfrastructure(
   )
     throw new TypeError("Invalid scheduler");
 }
-export function deadline(value: number, name: string, frame = false): number {
+export function deadline(value: number, name: string): number {
   if (
-    !Number.isInteger(value) ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    (frame && (value < 1000 || value > 300000))
+    !Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647
   )
     throw new TypeError(`Invalid ${name}`);
   return value;
@@ -104,6 +102,7 @@ export class Connection {
   readonly terminal: Promise<RuntimeControlTerminal>;
   private readonly terminalDeferred = deferred<RuntimeControlTerminal>();
   private terminalValue?: RuntimeControlTerminal;
+  private transportEnd?: RuntimeControlTerminal;
   private nextId = 1;
   private remoteId = 0;
   private readonly pending = new Map<number, Pending>();
@@ -116,20 +115,20 @@ export class Connection {
     private readonly side: "main" | "subsystem",
     private readonly dispatch: Dispatch,
   ) {
+    this.carrier = createFramedCarrier(carrier);
     this.terminal = this.terminalDeferred.promise;
     void this.readLoop();
-    void carrier.closed
-      .then((closed) =>
-        this.commit(
-          closed.kind === "closed"
-            ? { kind: "carrier-closed" }
-            : {
-                kind: "carrier-lost",
-                ...(closed.cause === undefined ? {} : { cause: closed.cause }),
-              },
-        ),
-      )
-      .catch((cause) => this.commit({ kind: "carrier-lost", cause }));
+    // Record transport evidence immediately but allow the framed reader to
+    // settle accepted responses before ending remaining correlations.
+    void carrier.closed.then(
+      (closed) => {
+        this.transportEnd = closed.kind === "closed" ? { kind: "carrier-closed" } : {
+          kind: "carrier-lost",
+          ...(closed.cause === undefined ? {} : { cause: closed.cause }),
+        };
+      },
+      (cause) => { this.transportEnd = { kind: "carrier-lost", cause }; },
+    );
   }
   get ended(): RuntimeControlTerminal | undefined {
     return this.terminalValue;
@@ -143,24 +142,19 @@ export class Connection {
       return Promise.resolve(
         freeze({ kind: "terminal", terminal: this.terminalValue }),
       );
-    let params: unknown, text: string;
-    try {
-      params = S.params(method, raw);
-      encode({
-        jsonrpc: "2.0",
-        method,
-        params,
-        id: Number.MAX_SAFE_INTEGER,
-      } as JsonValue);
-    } catch (cause) {
-      return Promise.resolve(this.failLocal(cause));
-    }
-    if (this.nextId > Number.MAX_SAFE_INTEGER)
+    let text: string;
+    const id = this.nextId;
+    if (!Number.isSafeInteger(id))
       return Promise.resolve(
         this.failLocal(new Error("Request id space exhausted")),
       );
-    const id = this.nextId++;
-    text = encode({ jsonrpc: "2.0", method, params, id } as JsonValue);
+    try {
+      const params = S.params(method, raw);
+      text = encode({ jsonrpc: "2.0", method, params, id } as JsonValue);
+    } catch (cause) {
+      return Promise.resolve(this.failLocal(cause));
+    }
+    this.nextId += 1;
     const done = deferred<RuntimeControlRequestOutcome<unknown, unknown>>();
     let settled = false;
     const settle = (value: RuntimeControlRequestOutcome<unknown, unknown>) => {
@@ -290,6 +284,7 @@ export class Connection {
             });
         } else this.receiveResponse(message);
       }
+      if (!this.terminalValue) this.commit(this.transportEnd ?? { kind: "carrier-closed" }, false);
     } catch (cause) {
       this.commit({ kind: "carrier-lost", cause });
     }
@@ -297,7 +292,7 @@ export class Connection {
   private async receiveCall(
     message: Extract<JsonRpcMessage, { method: string }>,
   ): Promise<void> {
-    if (this.terminalValue) return;
+    if (this.terminalValue || this.transportEnd) return;
     const isRequest = "id" in message;
     const idValue = isRequest ? message.id : null;
     if (
@@ -379,7 +374,7 @@ export class Connection {
         return;
       }
       await reply[afterResponseAcceptance]?.();
-      if (this.terminalValue !== undefined) return;
+      if (this.terminalValue || this.transportEnd) return;
       if (reply.afterResponse) await reply.afterResponse();
     } catch (cause) {
       if (cause instanceof StateError)
@@ -417,8 +412,7 @@ export class Connection {
       }
       if (
         message.error.code !== -32000 ||
-        message.error.data === undefined ||
-        message.error.message.length > 4096
+        message.error.data === undefined
       )
         throw new ProfileError("Invalid Runtime Control error response");
       const semantic = S.semantic(pending.method, message.error.data);
@@ -465,7 +459,7 @@ export class Connection {
       const diagnostic = this.writer.then(() => this.carrier.send(text));
       this.writer = diagnostic.catch(() => {});
       this.commit({ kind: "protocol-fatal", cause }, false);
-      void Promise.resolve()
+      void this.writer
         .then(() => this.carrier.close())
         .catch(() => {});
       return;

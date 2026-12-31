@@ -1,6 +1,6 @@
 export const protocol = "loomrealm.viewport-state";
 export const protocolVersion = 1;
-export const fixtureSetRevision = 1;
+export const fixtureSetRevision = 2;
 
 const roles = Object.freeze(["renderer-sender", "subsystem-receiver"]);
 const renderer = Object.freeze(["renderer-sender"]);
@@ -24,7 +24,7 @@ export const fixtureCatalog = Object.freeze([
     "positive-safe-integer-dimensions",
     "extra-fields-fatal",
     "zero-height-fatal",
-    "fraction-local-fatal",
+    "fraction-local-call-isolated",
     "wrong-direction-fatal",
     "unknown-viewport-star-fatal",
     "recognized-invalid-protocol-viewport",

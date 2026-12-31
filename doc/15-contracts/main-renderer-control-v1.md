@@ -158,7 +158,7 @@ rendererControlToken
 opaque
 high entropy
 Session-bound
-1..4096 UTF-8 bytes
+non-empty Unicode scalar string
 not logged / not placed in URL
 invalidated when its attempt terminates
 consumed exactly once on successful hello acceptance
@@ -219,7 +219,7 @@ interface RendererHelloParamsV1 {
 }
 ```
 
-`protocolVersions`：1..16 positive integer entries，no duplicate。
+`protocolVersions`：non-empty list of positive safe integers，no duplicate。
 
 Version negotiation由 `@loomrealm/renderer-control` Main peer执行：
 
@@ -245,7 +245,7 @@ Main 为每个 Session 生成：
 ```text
 sessionId
 opaque
-1..128 UTF-8 bytes
+non-empty Unicode scalar string
 Session lifetime unique
 never reused
 ```
@@ -553,9 +553,9 @@ Concrete Hostra/PWA transport持续无法 drain时必须在各自 finite policy�
 
 ---
 
-## 18. Representation Limits Are Not Business Limits
+## 18. Snapshot Representation and Transport
 
-Renderer Control limits是 wire/connection safety，不定义额外 Runtime count、Frame Stack depth或 DataAuthority count业务上限。
+Renderer Control 在物理传输层分片并确认分片。接收方组装完整消息后才能使用 Snapshot。分片大小与积压保护不限制单条合法消息、Runtime 数量、Frame Stack 深度或 DataAuthority 数量。
 
 合法 Main/Frozen Frame authority不得仅为了适配 Renderer Control而：
 
@@ -566,9 +566,9 @@ rollback committed authority
 truncate/drop Snapshot entries
 ```
 
-Sender MUST对完整实际 outbound JSON text application unit做 exact preflight。
+Sender MUST 在发送前校验完整 Snapshot 的字段、引用关系和 JSON 可表示性。
 
-如果 current committed authority不可在 v1 limits内表示：
+如果 current committed authority 无法编码或传输：
 
 ```text
 Main authority unchanged
@@ -651,21 +651,16 @@ Interest/Producer只能缩小，不能创建 Main InputTarget。Control/Data con
 
 Plain JSON values only；禁止 undefined、NaN/Infinity、BigInt、Function/Symbol、ArrayBuffer/Blob/MessagePort、Host object。Wire object closed schema，unknown field MUST rejected。
 
-Limits：
+消息总字节数、JSON 嵌套深度和成员数量没有额外的协议上限。字段语义如下。
 
 ```text
-max application message          1 MiB actual UTF-8 JSON text
-max JSON nesting depth           64
-max array/object members         16,384
-sessionId                        1..128 UTF-8 bytes
-subsystemKey                     1..256 UTF-8 bytes
-frameId                          1..128 UTF-8 bytes
-activationId                     1..128 UTF-8 bytes
-rendererControlToken             1..4096 UTF-8 bytes
-dataProfile                      1..256 ASCII bytes
-AuthorityRevision               1..2^53-1
-Data generation                  1..2^53-1
-protocolVersions entries         1..16
+sessionId / subsystemKey          non-empty Unicode scalar strings
+frameId / activationId            non-empty Unicode scalar strings
+rendererControlToken              non-empty Unicode scalar string
+dataProfile                      loomrealm.renderer-data/3
+AuthorityRevision                1..2^53-1
+Data generation                   1..2^53-1
+protocolVersions                 non-empty list of distinct positive safe integers
 ```
 
 标准 JSON-RPC error：`-32700 / -32600 / -32601 / -32602`。

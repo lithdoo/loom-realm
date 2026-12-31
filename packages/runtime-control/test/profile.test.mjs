@@ -47,16 +47,16 @@ async function session() {
   return { main, subsystem: outcome.peer };
 }
 
-test("duplicate hello versions are rejected before carrier ownership", async () => {
+test("duplicate or sparse hello versions are rejected before carrier ownership", async () => {
   const pair = createMemoryCarrierPair();
-  await assert.rejects(
+  for (const protocolVersions of [[1, 1], new Array(1)]) await assert.rejects(
     () =>
       connectSubsystemRuntimeControl({
         carrier: pair.right,
         scheduler,
         helloDeadlineMs: 1,
         frameDeadlineMs: 1000,
-        hello: { key: "s", bootstrapToken: "t", protocolVersions: [1, 1] },
+        hello: { key: "s", bootstrapToken: "t", protocolVersions },
         handlers: subsystemHandlers,
       }),
     /protocolVersions/,
@@ -86,22 +86,22 @@ test("unpaired surrogate and cyclic business data fail closed locally", async ()
   }
 });
 
-test("outbound shared DAG is measured by serialized occurrence", async () => {
+test("shared DAG can exceed both old business and envelope budgets", async () => {
   const { main } = await session();
-  const shared = "界".repeat(100_000);
+  const shared = "界".repeat(600_000);
   const outcome = await main.frame.initialize({
     frameId: "f",
     input: [shared, shared],
   });
-  assert.equal(outcome.kind, "terminal");
-  assert.equal(outcome.terminal.kind, "local-fatal");
+  assert.equal(outcome.kind, "success");
+  await main.close();
 });
 
-test("deep input is rejected iteratively without stack overflow", async () => {
+test("deep and wide input passes iteratively without stack overflow", async () => {
   const { main } = await session();
   let input = null;
-  for (let i = 0; i < 70; i++) input = [input];
-  const outcome = await main.frame.initialize({ frameId: "f", input });
-  assert.equal(outcome.kind, "terminal");
-  assert.equal(outcome.terminal.kind, "local-fatal");
+  for (let i = 0; i < 8000; i++) input = [input];
+  const outcome = await main.frame.initialize({ frameId: "f", input: [input, Array(16385).fill(0)] });
+  assert.equal(outcome.kind, "success");
+  await main.close();
 });

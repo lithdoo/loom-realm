@@ -58,3 +58,27 @@ test("renderer peer fail-closes revision regression", async () => {
   assert.equal((await iterator.next()).done, true);
   assert.equal((await connected.peer.terminal).kind, "protocol-fatal");
 });
+
+test("large identifiers and version offers pass through a fragmented hello in both directions", async () => {
+  const pair = createMemoryCarrierPair();
+  const key = "界".repeat(150_000);
+  const state = {
+    sessionId: key, revision: 1,
+    runtimes: [{ subsystemKey: key, state: "ready" }],
+    stack: [{ frameId: key, subsystemKey: key, lifecycle: "active", activationId: key }],
+    dataAuthorities: [],
+  };
+  createMainRendererControlPeer({
+    carrier: pair.left,
+    acceptHello(_peer, params) {
+      assert.equal(params.rendererControlToken, key);
+      return { kind: "accepted", snapshot: state, preparedHelloText: prepareRendererHelloResultV2(state) };
+    },
+  });
+  const connected = await connectRendererControlPeer({
+    carrier: pair.right, rendererControlToken: key, protocolVersions: Array.from({ length: 20 }, (_, i) => i + 1),
+  });
+  assert.equal(connected.kind, "connected");
+  assert.deepEqual(connected.snapshot, state);
+  await connected.peer.close();
+});

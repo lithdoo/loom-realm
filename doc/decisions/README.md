@@ -49,6 +49,7 @@ ADR 记录“为什么”；Current 可实现事实以 Architecture / Formal Con
 38. [ADR 0038：Render Data Runtime 首次发布前同 identity 修正](./0038-render-data-runtime-pre-release-correction.md)
 39. [ADR 0039：RenderDomain 原子结构增量与端点边界（Proposed）](./0039-render-domain-structural-patch.md)
 40. [ADR 0040：PWA 离线冷启动与发布版本选择（Proposed）](./0040-pwa-offline-cold-start.md)
+41. [ADR 0041 框架与产品的职责边界（内部实现记录，待审议）](./0041-framework-product-responsibilities.md)
 
 ## Current supersession relationships
 

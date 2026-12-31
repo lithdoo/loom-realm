@@ -539,30 +539,11 @@ RANGE_INVALID                       416
 
 ## 12. Deployment Limits / Backpressure
 
-不再建立 Content deployment Profile。
+Content 身份与可读性不取决于框架给出的 JSON、JSONL、资源字节数或记录条数预算。产品决定分发规模，宿主报告实际读取、取消、存储、校验和授权结果。
 
-以下属于 deployment/implementation configuration：
+实现按实际工作量安排读取，可使用内部并发窗口、分块校验、暂存和缓存淘汰。窗口已满时让合法请求等待，取消、授权失效、关闭时释放关联资源。不能用内部窗口作为产品规模门槛，也不为历史容量常量暴露配置项。
 
-```text
-max JSON/JSONL/resource body size
-max record count
-concurrent request bound
-rate bound
-timeout/cancel policy
-internal read dedupe/cache sizing
-```
-
-实现 MUST bounded，并通过现有 HTTP semantics暴露失败：
-
-```text
-413
-429
-timeout/cancel
-```
-
-客户端不得依赖一个跨所有部署固定的资源容量或并发数字。
-
-如果某个未来 limit 被证明是解析安全/跨实现互操作所必需，直接加入 Content API v1/vNext 的 hard wire rule，而不是另建 deployment Profile。
+外部 HTTP 服务仍可能返回 413、429 或中断连接。客户端应按实际响应处理，不依赖跨部署固定的容量或并发数字。
 
 ---
 
@@ -666,7 +647,7 @@ PWA same-origin registration validation
 422 schema/integrity failure
 no physical path/token leak
 optional Range standards-compliant when enabled
-413/429 deployment-limit behavior
+external 413/429 responses, queued reads and cancellation
 ```
 
 Conformance 不检查 Host 使用何种内部机制把 Desktop grant交给 Runtime/Renderer，也不要求 PWA复制 Desktop bearer flow。

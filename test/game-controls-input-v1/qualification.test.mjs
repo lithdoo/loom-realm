@@ -1,3 +1,4 @@
+import { timerClock } from "../../game-libs/game-common-controls/test/helpers/time.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -40,20 +41,24 @@ test("unified controls ABI is exact and raw device channels stay closed", () => 
   assert.equal(typeof publicApi.createFreshDeviceStateTracker, "function");
 });
 
-test("raw fresh tracker still falls back to its own empty device State", async () => {
+test("raw fresh tracker still falls back to its own empty device State", t => {
+  const clock = timerClock(t);
   const seen = [];
   const tracker = createFreshDeviceStateTracker("keyboard.state", (payload) => seen.push(payload), { staleAfterMs: 20 });
   tracker.accept({ down: ["KeyZ"] });
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  clock.tick(40);
   assert.deepEqual(seen, [{ down: ["KeyZ"] }, { down: [] }]);
   tracker.close();
 });
 
-test("default controls fresh tracker falls back after 2500ms", async () => {
+test("default controls fresh tracker falls back after 2500ms", t => {
+  const clock = timerClock(t);
   const seen = [];
   const tracker = createFreshControlsStateTracker((payload) => seen.push(payload));
   tracker.accept({ down: ["north"] });
-  await new Promise((resolve) => setTimeout(resolve, 2600));
+  clock.tick(2499);
+  assert.deepEqual(seen, [{ down: ["north"] }]);
+  clock.tick(1);
   assert.deepEqual(seen, [{ down: ["north"] }, EMPTY_CONTROLS_STATE_V1]);
   tracker.close();
 });
@@ -65,6 +70,7 @@ test("bundle collision guard names the fourth controls element and raw sources s
     source("game-libs/game-common-controls/browser/pointer-source.ts"),
     source("game-libs/game-common-controls/browser/gamepad-source.ts"),
   ]);
+  assert.doesNotMatch(bundle, /lr-settings|requestFullscreen|loomrealm:game-controls:button-swaps/);
   assert.match(bundle, /game-keyboard-input/);
   assert.match(bundle, /game-pointer-input/);
   assert.match(bundle, /game-gamepad-input/);
@@ -245,27 +251,19 @@ test("controls element publishes top-frame on its own duplicate key and keeps ca
 });
 
 test("precise and product qualification gates stay separate and complete", async () => {
-  const rootPackage = JSON.parse(await source("package.json"));
-  const precise = rootPackage.scripts["test:game-controls-input:qualification"];
-  const product = rootPackage.scripts["test:game-common-controls-input:qualification"];
-  for (const part of [
-    "build:game-common-controls-input",
-    "npm test -w @loomrealm-game/common-controls",
-    "test/game-controls-input-v1/qualification.test.mjs",
-    "test:frame-targeted-presentation:qualification",
-    "docs:check",
-    "docs:build",
-  ]) assert.equal(precise.includes(part), true, part);
-  for (const part of [
-    "build:game-common-controls-input",
-    "test:game-common-controls-input:qualification:run",
-    "test/game-controls-input-v1/qualification.test.mjs",
-    "npm test -w @loomrealm/desktop",
-    "test:m17",
-    "test:frame-targeted-presentation:qualification",
-    "docs:check",
-    "docs:build",
-  ]) assert.equal(product.includes(part), true, part);
-  assert.equal(precise.includes("test:m17"), false);
-  assert.equal(product.includes("test:game-controls-input:qualification"), false);
+  const { testPlan } = await import("../../scripts/ci/test-plan.mjs");
+  const precise = await testPlan(["controls"]);
+  const product = await testPlan(["regression"]);
+  for (const file of ["test/game-controls-input-v1/qualification.test.mjs", "test/game-common-controls-input-v1/qualification.test.mjs",
+    "test/game-control-ports-v1/composition.test.mjs", "game-libs/game-common-controls/test/browser.test.mjs"]) {
+    assert.ok(precise.tests.includes(file), file);
+    assert.ok(product.tests.includes(file), file);
+  }
+  assert.ok(precise.builds.includes("game-libs/game-common-controls"));
+  assert.equal(precise.e2e.length, 0);
+  assert.ok(product.tests.includes("apps/desktop/test/product-lifecycle.test.mjs"));
+  assert.ok(product.tests.includes("test/frame-targeted-presentation-v1/qualification.test.mjs"));
+  assert.ok(product.e2e.includes("apps/pwa/test/frame-targeted-presentation.e2e.test.mjs"));
+  const manifest = JSON.parse(await source("package.json"));
+  assert.ok(manifest.scripts["docs:check"] && manifest.scripts["docs:build"]);
 });

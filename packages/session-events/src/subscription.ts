@@ -5,11 +5,15 @@ import type {
   SessionEventSubscriptionClose,
   SessionEventSubscriptionCloseReason,
 } from "./model.js";
-import { SESSION_EVENT_LIMITS, eventLogicalBytes } from "./validation.js";
+import { eventLogicalBytes } from "./validation.js";
+
+// Bound only the waiting backlog, never an individual event.
+const BACKLOG_EVENTS = 64;
+const BACKLOG_BYTES = 8 * 1024 * 1024;
 
 interface QueuedEvent {
   readonly event: SessionEvent;
-  readonly bytes: number;
+  bytes?: number;
 }
 
 export class SessionEventDelivery implements SessionEventSubscription {
@@ -36,16 +40,19 @@ export class SessionEventDelivery implements SessionEventSubscription {
 
   enqueue(event: SessionEvent): void {
     if (!this.active) return;
-    const bytes = eventLogicalBytes(event);
-    if (
-      this.queue.length + 1 > SESSION_EVENT_LIMITS.pendingEventsPerSubscription ||
-      this.pendingBytes + bytes > SESSION_EVENT_LIMITS.pendingBytesPerSubscription
-    ) {
+    // A lone event needs no serialization for backlog accounting.
+    const head = this.queue[0];
+    if (head && head.bytes === undefined) {
+      head.bytes = eventLogicalBytes(head.event);
+      this.pendingBytes = head.bytes;
+    }
+    const bytes = head ? eventLogicalBytes(event) : undefined;
+    if (this.queue.length >= BACKLOG_EVENTS || this.pendingBytes + (bytes ?? 0) > BACKLOG_BYTES) {
       this.terminate("overflow");
       return;
     }
-    this.queue.push(Object.freeze({ event, bytes }));
-    this.pendingBytes += bytes;
+    this.queue.push({ event, bytes });
+    this.pendingBytes += bytes ?? 0;
     this.schedule();
   }
 
@@ -86,7 +93,7 @@ export class SessionEventDelivery implements SessionEventSubscription {
       while (this.active && this.visible) {
         const queued = this.queue.shift();
         if (queued === undefined) break;
-        this.pendingBytes -= queued.bytes;
+        this.pendingBytes -= queued.bytes ?? 0;
         try {
           await Promise.resolve(this.listener(queued.event));
         } catch {

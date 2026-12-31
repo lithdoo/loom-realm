@@ -21,7 +21,8 @@ test("Shared State shared implementation is browser/Worker compatible and has no
   assert.doesNotMatch(source, /from\s+["']node:/u);
   assert.doesNotMatch(source, /\b(Buffer|process|require|__dirname|fs\.)\b/u);
   assert.match(source, /loomrealm\.shared-state\/1/u);
-  assert.match(source, /loomrealm\.shared-state\.frame\/1/u);
+  assert.match(source, /createFramedJsonChannel/u);
+  assert.doesNotMatch(source, /SHARED_STATE_LIMITS/u);
   assert.match(source, /MessagePort/u);
 });
 
@@ -73,13 +74,18 @@ test("cross-boundary validation does not classify machine failures from diagnost
 test("Shared State changes keep selective daily coverage and full cross-platform qualification", async () => {
   const daily = await readFile(path.join(root, ".github/workflows/ci.yml"), "utf8");
   const full = await readFile(path.join(root, ".github/workflows/full-qualification.yml"), "utf8");
-  const runner = await readFile(path.join(root, "scripts/ci/run-capability.mjs"), "utf8");
+  const { testPlan } = await import("../../scripts/ci/test-plan.mjs");
+  const windows = await testPlan(["full-windows"]);
   const impact = await readFile(path.join(root, "scripts/ci/impact.mjs"), "utf8");
 
   assert.match(impact, /path\.startsWith\("packages\/shared-state\/"\)/u);
   assert.match(daily, /name: Windows \/ Node 24/u);
-  assert.match(daily, /run-capability\.mjs state-windows hostra-conformance/u);
-  assert.match(runner, /"state-windows"\(\) \{[\s\S]*test:shared-state[\s\S]*test:shared-state:qualification:run[\s\S]*@loomrealm\/desktop[\s\S]*@loomrealm\/shared-state/u);
+  assert.match(daily, /run-capability\.mjs full-windows/u);
+  for (const file of (await testPlan(["shared-state"])).tests) assert.ok(windows.tests.includes(file), file);
+  assert.ok(windows.tests.includes("test/shared-state-v1/qualification.test.mjs"));
+  assert.ok(windows.tests.includes("apps/desktop/test/product-lifecycle.test.mjs"));
+  assert.ok(windows.packs.includes("@loomrealm/shared-state"));
+  assert.ok(windows.packedHostra);
   assert.match(full, /runs-on: windows-latest/u);
   assert.match(full, /node: \[20, 24\]/u);
   assert.match(full, /run-capability\.mjs full-windows/u);
@@ -113,8 +119,11 @@ function shouldScanForRetiredVocab(relativePath) {
 
 test("repository rejects retired shared-state package vocabulary outside allowlisted historical material", async () => {
   const { execFileSync } = await import("node:child_process");
-  const output = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" });
-  const files = output.split("\0").filter(Boolean);
+  const inventory = (...flags) => execFileSync("git", ["ls-files", "-z", ...flags], {
+    cwd: root, encoding: "utf8",
+  }).split("\0").filter(Boolean);
+  const deleted = new Set(inventory("--deleted"));
+  const files = inventory("--cached", "--others", "--exclude-standard").filter((file) => !deleted.has(file));
   const offenders = [];
   for (const relative of files) {
     if (!shouldScanForRetiredVocab(relative)) continue;

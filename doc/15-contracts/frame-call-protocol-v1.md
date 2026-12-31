@@ -696,7 +696,7 @@ Source-level duplicate object members are not independently detectable after fro
 
 ---
 
-## 17. Frozen Wire Limits
+## 17. Wire representation
 
 Canonical application representation：
 
@@ -706,32 +706,15 @@ validated plain JSON object
 → UTF-8 bytes
 ```
 
-```text
-max application message              1,048,576 bytes
-max JSON container nesting depth     64
-max standalone business JsonValue    524,288 bytes
-max JsonValue string                 262,144 UTF-8 bytes
-max JSON object key                  256 UTF-8 bytes
-max array elements                   16,384
-max object members                   16,384
-frameId                              1..128 UTF-8 bytes
-activationId                         1..128 UTF-8 bytes
-targetSubsystemKey                   1..256 UTF-8 bytes
-FrameFailure.code                    1..128 ASCII chars
-FrameFailure.message                 0..4096 UTF-8 bytes
-```
+Products own payload scale. Frame identifiers, activation identifiers and target subsystem keys MUST be nonempty well-formed Unicode strings. Optional diagnostic messages MUST be well-formed Unicode.
 
 `FrameFailure.code`：
 
 ```text
-^[A-Za-z][A-Za-z0-9._:-]{0,127}$
+^[A-Za-z][A-Za-z0-9._:-]*$
 ```
 
-All platforms enforce same limits over actual carrier UTF-8 JSON text application unit；no PWA structured-object/reference-equivalent sizing。
-
-Sender MUST perform bounded outbound preflight；it MUST NOT first materialize an arbitrarily expanding serialized value and only then discover the 1 MiB violation。
-
-Malformed/oversize/invalid Response is protocol-fatal。
+Validate the complete logical JSON and the exact method schema using stack-safe traversal. Ordered physical fragments MAY carry one logical message. A malformed response is protocol-fatal.
 
 ---
 
@@ -740,7 +723,7 @@ Malformed/oversize/invalid Response is protocol-fatal。
 七方法 sender都配置 finite deadline：
 
 ```text
-1000 <= deadlineMs <= 300000
+1 <= deadlineMs <= 2_147_483_647 (current timer range)
 integer ms
 sender-local
 stable for one Control Connection
@@ -782,7 +765,7 @@ Timeout = ambiguous → Runtime failure；no retry。
 Carrier mapping由 Runtime Control Application Profile v1统一：
 
 ```text
-one carrier application unit
+one logical application unit
 = one UTF-8 JSON text string
 = one JSON-RPC message object
 ```
@@ -791,7 +774,7 @@ one carrier application unit
 
 ```text
 localhost WebSocket
-one complete text message = one JSON text application unit
+one or more ordered text frames per application unit
 binary forbidden
 ```
 
@@ -858,7 +841,7 @@ ADR 0018/0021 only cover first-implementation corrections already recorded；aft
 15. failure unwind不控制 Render/Data lifecycle；
 16. same-sender Request ID strict monotonically increasing、positive safe integer、connection lifetime never reused/wrapped；
 17. source duplicate JSON member semantics跟随 Runtime Control Profile/Wire；closed parsed schemas仍强制；
-18. plain JSON + Frozen wire limits + bounded outbound preflight + finite sender-local deadlines；
+18. plain JSON, ordered physical framing, exact schema and finite sender-local deadlines.
 19. Frame Request deadline覆盖 send + response，pending settlement first-wins；late Response无恢复作用；
 20. current Desktop/PWA mapping统一 UTF-8 JSON text string；
 21. Frame v1无独立 handshake/downgrade；

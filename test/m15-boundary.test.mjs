@@ -1,3 +1,4 @@
+import { testPlan } from "../scripts/ci/test-plan.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
@@ -88,7 +89,12 @@ test("Desktop capability preserves frozen Hostra identity, sandboxing and framew
   const workflow = await read(".github/workflows/ci.yml");
   const full = await read(".github/workflows/full-qualification.yml");
   assert.doesNotMatch(runner, /buildMapStack|@loomrealm-game\/(?:map|battle|tile-presentation)/u);
-  assert.match(runner, /desktop\(\) \{[\s\S]*build:desktop-stack[\s\S]*runDesktopTests\(\)/u);
+  const plan = await testPlan(["desktop"]);
+  assert.ok(plan.builds.includes("apps/desktop"));
+  for (const file of ["renderer-viewport-source", "product-viewport-composition", "loopback-renderer-control", "product-lifecycle"]) {
+    assert.ok(plan.tests.includes("apps/desktop/test/" + file + ".test.mjs"));
+  }
+  assert.ok(plan.tests.includes("test/m15-boundary.test.mjs"));
   assert.doesNotMatch(runner, /npm\("run", "(?:test|build):m15/u);
   for (const source of [workflow, full]) {
     assert.match(source, /lithdoo\/hostra/u);
@@ -98,6 +104,6 @@ test("Desktop capability preserves frozen Hostra identity, sandboxing and framew
     assert.doesNotMatch(source, /--no-sandbox|ELECTRON_DISABLE_SANDBOX/u);
   }
   assert.match(workflow, /run-capability\.mjs desktop/u);
-  assert.match(full, /run-capability\.mjs desktop-full/u);
+  assert.match(full, /run-capability\.mjs desktop/u);
   assert.match(full, /node: \[20, 24\]/u);
 });

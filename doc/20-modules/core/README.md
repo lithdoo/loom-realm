@@ -10,15 +10,15 @@ LoomRealm 分为 **framework/runtime (`packages/`) → reusable game business (`
 | --- | --- | --- | --- |
 | Foundation / Wire / Game Package | 基础类型、bounded message mechanics、logical game topology/validation | `packages/foundation`、`packages/wire`、[`game-package`](../game-package/README.md) | workspace tests / contract conformance |
 | Main / Runtime Control | Session、Runtime、Frame、Activation、Renderer currentness、DataAuthority 与 failure unwind | `packages/main`、`packages/runtime-control`、[`Main`](../main-system/README.md) | runtime/main qualification suites |
-| Shared State | Session shared mutable Records、versions、OCC、subscriptions、commit revision | `packages/shared-state`、[architecture](../../10-architecture/shared-state-system.md) | `test:shared-state` + integration |
-| Session Events | Session-scoped transient exact-channel routing、bounded serial delivery、replaceable Runtime client | `packages/session-events`、[module](../session-events/README.md) | `test:session-events:packages` + qualification |
+| Shared State | Session shared mutable Records、versions、OCC、subscriptions、commit revision | `packages/shared-state`、[architecture](../../10-architecture/shared-state-system.md) | `npm run test:scope -- shared-state` |
+| Session Events | Session-scoped transient exact-channel routing、bounded serial delivery、replaceable Runtime client | `packages/session-events`、[module](../session-events/README.md) | `npm run test:scope -- session-events` |
 | Subsystem | Domain execution、local business state、Presentation Interest/Event、Render Domains、Content author API | `packages/subsystem`、[Subsystem](../../10-architecture/subsystem-model.md) | subsystem/render/content tests |
 | Renderer / Web Presentation | current replica、Viewport publisher、Presentation frame gate、resource client、Web Projector 与 DOM projection | `packages/renderer` 与 related packages、[Renderer](../web-renderer/README.md) | render/presentation + Chromium |
 | Content / FSDB | readonly FSDB core、HTTP projection、platform Content service、Subsystem ContentClient | `packages/fsdb`、`packages/fsdb-http`、[Content](../fsdb-content-service/README.md) | content/FSDB/importer suites |
 | Desktop / Hostra | Hostra owns Electron/BrowserWindow；LoomRealm Desktop plain Node child composes runtime/data/content | `apps/desktop`、[Desktop](../desktop-host/README.md) | Hostra/Desktop E2E |
 | PWA | Window + Session Worker + Subsystem Workers + Service Worker product composition | `apps/pwa`、[`game-launcher-pwa`](../../../packages/game-launcher-pwa)、[PWA](../pwa-host/README.md) | PWA browser/product qualification |
 
-现有 `test:mXX` 名称是历史兼容的 command alias，不再定义模块阶段；测试职责与当前入口见[测试策略](../../30-development/testing.md)。
+在仓库根目录运行 `npm run test:core` 可验证框架与桌面工作区。跨模块测试和完整回归见[测试策略](../../30-development/testing.md)。
 
 ## 一条端到端链路
 

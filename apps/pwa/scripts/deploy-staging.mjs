@@ -1,3 +1,5 @@
+import { productBasePath, pathParts } from "../src/product-paths.mjs";
+import { verifyPwaRelease } from "./finalize-offline-release.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -9,19 +11,26 @@ const composeFile = join(appRoot, "deploy", "compose.yaml");
 const releaseRootName = "releases";
 const stateName = join("deploy-state", "active.env");
 
+// One unquoted dotenv value and one portable directory component.
+function validId(id) {
+  return typeof id === "string" && /^[\p{L}\p{M}\p{N}._+~-]+$/u.test(id) && !id.endsWith(".");
+}
+
 export function activeId(text) {
-  const match = /^PWA_RELEASE_ID=([0-9a-f]{7,64})$/m.exec(text ?? "");
-  return match === null ? null : match[1];
+  const match = /^PWA_RELEASE_ID=([^\r\n]+)(?:\r?\n)?$/.exec(text ?? "");
+  return validId(match?.[1]) ? match[1] : null;
 }
 
 export function activeFile(id) {
-  if (!/^[0-9a-f]{7,64}$/.test(id)) throw new Error("Invalid release id");
-  return `PWA_RELEASE_ID=${id}\n`;
+  if (!validId(id)) throw new Error("Invalid release id");
+  return "PWA_RELEASE_ID=" + id + "\n";
 }
 
 export async function readActiveId(root) {
   try {
-    return activeId(await readFile(join(root, stateName), "utf8"));
+    const id = activeId(await readFile(join(root, stateName), "utf8"));
+    if (!id) throw new Error("Invalid active release file");
+    return id;
   } catch (cause) {
     if (cause?.code === "ENOENT") return null;
     throw cause;
@@ -41,8 +50,9 @@ export async function writeActiveId(root, id) {
 }
 
 function run(command, args, env) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: "inherit", shell: false });
+    child.once("error", reject);
     child.once("exit", (code) => resolve(code ?? 1));
   });
 }
@@ -71,22 +81,12 @@ async function portPublished(port, project = null) {
  * A separate Windows-host check must still validate 127.0.0.1:8787 after
  * deployment; this check deliberately does not claim external reachability.
  */
-async function containerSmoke(project, releaseDir, port) {
+async function containerSmoke(base, project, releaseDir, port) {
   const origin = "http://127.0.0.1";
-  for (const path of [
-    "/pwa/pokeman/",
-    "/pwa/pokeman/window.js",
-    "/pwa/pokeman/installation-index.json",
-    "/pwa/pokeman/service-worker.js",
-  ]) {
+  for (const file of ["", "window.js", "installation-launch.json", "installation-index.json", "service-worker.js"]) {
+    const path = base + file;
     await compose(project, releaseDir, port, ["exec", "-T", "web", "wget", "-q", "-O", "/dev/null", `${origin}${path}`]);
   }
-  const rootWorker = await run("docker", [
-    "compose", "-p", project, "-f", composeFile,
-    "exec", "-T", "web", "wget", "-q", "-O", "/dev/null",
-    `${origin}/service-worker.js`,
-  ], { PWA_RELEASE_DIR: releaseDir, PWA_HTTP_PORT: String(port) });
-  if (rootWorker === 0) throw new Error("Service Worker is exposed at the site root");
 }
 
 async function compose(project, releaseDir, port, action) {
@@ -99,19 +99,31 @@ async function compose(project, releaseDir, port, action) {
 }
 
 export async function deployRelease(options) {
-  const previous = await readActiveId(options.dataRoot);
-  await mkdir(join(options.dataRoot, releaseRootName, options.sha), { recursive: true });
-  await cp(options.sourceDir, join(options.dataRoot, releaseRootName, options.sha), { recursive: true });
-  // nginx.conf must remain available for the lifetime of the Web container.
-  // Binding ./nginx.conf from an ephemeral Actions checkout is not durable.
-  await cp(join(appRoot, "deploy", "nginx.conf"), join(options.dataRoot, releaseRootName, options.sha, "nginx.conf"));
-  const releaseDir = options.releaseDir(options.sha);
+  const { releaseId, dataRoot, sourceDir } = options;
+  if (!validId(releaseId)) throw Error("Invalid release id");
+  const previous = await readActiveId(dataRoot);
+  if (previous === releaseId) throw Error("Release is already active");
+  const releaseDir = options.releaseDir(releaseId);
+  const target = join(dataRoot, releaseRootName, releaseId);
+  let attempted = false;
   try {
-    if (await options.portPublished(options.candidatePort)) throw new Error(`Candidate port ${options.candidatePort} is in use`);
+    if (await options.portPublished(options.candidatePort)) throw new Error("Candidate port is in use");
+    await mkdir(dirname(target), { recursive: true });
+    // Never merge a new checkout into a live, retained or concurrent release.
+    await mkdir(target);
+    try {
+      await cp(sourceDir, target, { recursive: true, force: false });
+      await cp(join(appRoot, "deploy", "nginx.conf"), join(target, "nginx.conf"), { force: false, errorOnExist: true });
+      await options.verify?.(target);
+    } catch (cause) {
+      await rm(target, { recursive: true, force: true });
+      throw cause;
+    }
+    attempted = true;
     await options.compose(options.candidateProject, releaseDir, options.candidatePort, ["up", "-d", "--force-recreate", "--wait"]);
     await options.smoke(options.candidateUrl, options.candidateProject, releaseDir, options.candidatePort);
   } catch (cause) {
-    await options.compose(options.candidateProject, releaseDir, options.candidatePort, ["down"]).catch(() => {});
+    if (attempted) await options.compose(options.candidateProject, releaseDir, options.candidatePort, ["down"]).catch(() => {});
     return Object.freeze({ status: "candidate-failed", active: previous, error: cause });
   }
   await options.compose(options.candidateProject, releaseDir, options.candidatePort, ["down"]);
@@ -122,7 +134,7 @@ export async function deployRelease(options) {
     }
     await options.smoke(options.officialUrl, options.officialProject, releaseDir, options.officialPort);
     // Commit the new active identity only after the official endpoint passes.
-    await writeActiveId(options.dataRoot, options.sha);
+    await writeActiveId(options.dataRoot, releaseId);
   } catch (cause) {
     if (previous === null) {
       await options.compose(options.officialProject, releaseDir, options.officialPort, ["down"]).catch(() => {});
@@ -134,34 +146,39 @@ export async function deployRelease(options) {
     }
     return Object.freeze({ status: "rolled-back", active: previous, error: cause });
   }
-  return Object.freeze({ status: "published", active: options.sha });
+  return Object.freeze({ status: "published", active: releaseId });
 }
 
 async function main() {
-  const sha = process.env.GITHUB_SHA ?? "";
+  const releaseId = process.env.PWA_RELEASE_ID ?? process.env.GITHUB_SHA;
   const dataRoot = process.env.PWA_DATA_ROOT ?? "";
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("GITHUB_SHA must be a full commit id");
   if (dataRoot.length === 0) throw new Error("PWA_DATA_ROOT is required");
   const candidatePort = Number(process.env.PWA_CANDIDATE_PORT ?? "8790");
   const officialPort = Number(process.env.PWA_HTTP_PORT ?? "8787");
   const engineRoot = process.env.PWA_ENGINE_DATA_ROOT ?? dataRoot;
+  const base = productBasePath(process.env.PWA_BASE_PATH);
   const result = await deployRelease({
-    sha,
+    releaseId,
+    async verify(target) {
+      const directory = base === "/" ? target : join(target, ...pathParts(base.slice(1, -1)));
+      const product = await verifyPwaRelease(directory);
+      if (product.basePath !== base) throw Error("PWA base path mismatch");
+    },
     dataRoot,
     sourceDir: join(appRoot, "dist", "staging"),
     candidatePort,
     officialPort,
     candidateProject: "loomrealm-pwa-candidate",
     officialProject: "loomrealm-pwa",
-    candidateUrl: "/pwa/pokeman",
-    officialUrl: "/pwa/pokeman",
+    candidateUrl: base,
+    officialUrl: base,
     releaseDir: (id) => join(engineRoot, "releases", id).replaceAll("\\", "/"),
     portPublished,
     compose,
-    smoke: (_url, project, releaseDir, port) => containerSmoke(project, releaseDir, port),
+    smoke: containerSmoke,
   });
   if (result.status !== "published") {
-    console.error(result.status);
+    console.error(result.status, result.error);
     process.exitCode = 1;
   } else {
     console.log(`published ${result.active}`);

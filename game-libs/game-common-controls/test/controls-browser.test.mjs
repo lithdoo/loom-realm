@@ -1,28 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { inputPage } from "./helpers/browser.mjs";
 
 const browserBundle = fileURLToPath(new URL("../dist/browser/device-input.browser.js", import.meta.url));
 
-async function openPage(t, html = "<!doctype html><body></body>") {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+const settingsBundle = fileURLToPath(new URL("../dist/browser/controls-settings.browser.js", import.meta.url));
+async function openPage(t, html = "<!doctype html><body></body>", settings = true) {
+  const page = await inputPage(t);
+  await page.clock.install();
   await page.setContent(html);
   await page.addScriptTag({ path: browserBundle });
+  if (settings) await page.addScriptTag({ path: settingsBundle });
   return page;
 }
 
 async function mount(page, tag = "game-controls-input", owner = "controls") {
-  await page.evaluate(({ tag, owner }) => {
+  await page.evaluate(({ tag, owner, swapsKey }) => {
     globalThis.deviceEvents = globalThis.deviceEvents ?? [];
     const element = document.createElement(tag);
+    if (tag === "game-controls-input") {
+      element.setAttribute("settings-select-hold-ms", "800");
+      element.setAttribute("preferences-key", swapsKey);
+    }
     element.receiveRenderContext({
       emitCustomEvent(name, data, options) { deviceEvents.push({ owner, name, data, options }); },
     });
     document.body.append(element);
-  }, { tag, owner });
+  }, { tag, owner, swapsKey });
 }
 
 async function sendCustom(page, down, selector = "game-controls-input") {
@@ -42,15 +47,20 @@ function controls(events, owner = "controls") {
   return events.filter((event) => event.owner === owner);
 }
 
-const swapsKey = "loomrealm:game-controls:button-swaps:v1";
+const swapsKey = "test-game/user-1/controls";
 const fullscreen = (page) => page.getByRole("switch", { name: "全屏" });
 const shoulders = (page) => page.getByRole("switch", { name: "肩键与扳机互换" });
 const faces = (page) => page.getByRole("switch", { name: "面键互换" });
 const fullscreenOverlay = "dialog[data-game-controls-fullscreen-overlay]";
 
+async function finishSelectHold(page, remaining = 800) {
+  await page.clock.fastForward(remaining);
+  await page.waitForSelector(fullscreenOverlay + "[open]", { timeout: 2_000 });
+}
+
 async function openFullscreenOverlay(page) {
   await page.keyboard.down("Tab");
-  await page.waitForSelector(`${fullscreenOverlay}[open]`, { timeout: 2_000 });
+  await finishSelectHold(page);
   await page.keyboard.up("Tab");
 }
 
@@ -104,19 +114,79 @@ async function installFullscreenMock(page, mode = "success") {
   }, mode);
 }
 
+test("default controls own no panel or storage and products can remap active input", async t => {
+  const page = await openPage(t, undefined, false);
+  await page.evaluate(() => {
+    globalThis.deviceEvents = [];
+    globalThis.reads = 0;
+    Object.defineProperty(window, "localStorage", { get() { reads++; throw Error("not requested"); } });
+    const input = document.createElement("game-controls-input");
+    input.receiveRenderContext({ emitCustomEvent(name, data) { deviceEvents.push({ name, data }); } });
+    document.body.append(input);
+  });
+  await sendCustom(page, ["select", "south"]);
+  await page.clock.fastForward(900);
+  const state = await page.evaluate(() => {
+    const input = document.querySelector("game-controls-input");
+    input.setButtonSwaps({ swapShoulders: false, swapFaceButtons: true });
+    return { reads, mode: input.persistence, down: deviceEvents.at(-1).data.down, panel: !!document.querySelector("dialog") };
+  });
+  assert.deepEqual(state, { reads: 0, mode: "disabled", down: ["east", "select"], panel: false });
+});
+
+test("optional settings support explicit opening without a shortcut or persistence", async t => {
+  const page = await storagePage(t);
+  await page.evaluate(() => {
+    const input = document.createElement("game-controls-input");
+    input.receiveRenderContext({ emitCustomEvent() {} });
+    document.body.append(input);
+    input.dispatchEvent(new Event("game-controls:open-settings"));
+  });
+  await faces(page).click();
+  assert.equal(await page.evaluate(() => localStorage.length), 0);
+  assert.equal(await page.locator("dialog footer [aria-live]").textContent(), "");
+});
+
+test("per-product preference keys can change after projection and refresh on remount", async t => {
+  const page = await storagePage(t);
+  const result = await page.evaluate(async () => {
+    const input = document.createElement("game-controls-input");
+    const changes = [];
+    input.receiveRenderContext({ emitCustomEvent() {} });
+    input.addEventListener("buttonswapschange", () => changes.push(input.buttonSwaps.swapFaceButtons));
+    document.body.append(input);
+    input.setAttribute("preferences-key", "product-a");
+    input.setButtonSwaps({ swapShoulders: false, swapFaceButtons: true });
+    input.setAttribute("preferences-key", "product-b");
+    input.remove();
+    await Promise.resolve();
+    localStorage.setItem("product-b", JSON.stringify({ swapFaceButtons: true }));
+    document.body.append(input);
+    input.removeAttribute("preferences-key");
+    return [changes, input.persistence, JSON.parse(localStorage.getItem("product-a"))];
+  });
+  assert.deepEqual(result, [[false, true, false, true, false], "disabled", { swapShoulders: false, swapFaceButtons: true }]);
+});
+
 test("Select short press stays silent and one 800ms keyboard hold opens only one overlay", async (t) => {
   const page = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 60_000)));
   await installFullscreenMock(page);
   await mount(page);
   await page.locator("#surface").focus();
   await page.keyboard.down("Tab");
-  await page.waitForTimeout(300);
+  await page.clock.fastForward(300);
   await page.keyboard.up("Tab");
-  await page.waitForTimeout(550);
+  await page.clock.fastForward(550);
   assert.equal(await page.locator(fullscreenOverlay).count(), 0);
 
-  await openFullscreenOverlay(page);
-  await page.waitForTimeout(900);
+  await page.keyboard.down("Tab");
+  await page.clock.fastForward(799);
+  assert.equal(await page.locator(fullscreenOverlay).count(), 0);
+  await finishSelectHold(page, 1);
+  assert.equal(await page.locator(fullscreenOverlay + "[open]").count(), 1);
+  await page.keyboard.up("Tab");
+  await page.clock.fastForward(900);
   const result = await page.evaluate((selector) => ({
     dialogs: document.querySelectorAll(selector).length,
     open: document.querySelector(selector)?.open,
@@ -140,10 +210,11 @@ test("keyboard and standard gamepad Select share one hold and gamepad can reopen
   await page.locator("#surface").focus();
   await page.keyboard.down("Tab");
   await page.evaluate(() => { pad.buttons[8].value = 1; });
-  await page.waitForSelector(`${fullscreenOverlay}[open]`, { timeout: 2_000 });
+  await page.clock.runFor(17); // Sample the gamepad through requestAnimationFrame.
+  await finishSelectHold(page);
   await page.keyboard.up("Tab");
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(900);
+  await page.clock.fastForward(900);
   assert.equal(await page.locator(`${fullscreenOverlay}[open]`).count(), 0, "held gamepad Select must not retrigger");
 
   await page.evaluate(() => { pad.buttons[8].value = 0; });
@@ -151,7 +222,8 @@ test("keyboard and standard gamepad Select share one hold and gamepad can reopen
     event.options.channel === "controls.event" && event.data.button === "select" && event.data.action === "up"
   ));
   await page.evaluate(() => { pad.buttons[8].value = 1; });
-  await page.waitForSelector(`${fullscreenOverlay}[open]`, { timeout: 2_000 });
+  await page.clock.runFor(17); // Sample the gamepad through requestAnimationFrame.
+  await finishSelectHold(page);
   assert.equal(await page.locator(fullscreenOverlay).count(), 1);
   assert.deepEqual(await page.evaluate(() => [fullscreenMock.enterCalls, fullscreenMock.exitCalls]), [0, 0]);
 });
@@ -161,12 +233,12 @@ test("blur, hidden page, disconnected input, and unmount cancel pending Select h
   await mount(blurPage);
   await blurPage.locator("#surface").focus();
   await blurPage.keyboard.down("Tab");
-  await blurPage.waitForTimeout(150);
+  await blurPage.clock.fastForward(150);
   await blurPage.evaluate(() => {
     document.hasFocus = () => false;
     window.dispatchEvent(new Event("blur"));
   });
-  await blurPage.waitForTimeout(700);
+  await blurPage.clock.fastForward(700);
   assert.equal(await blurPage.locator(fullscreenOverlay).count(), 0, "blur");
 
   const hiddenPage = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
@@ -177,12 +249,12 @@ test("blur, hidden page, disconnected input, and unmount cancel pending Select h
   await mount(hiddenPage);
   await hiddenPage.locator("#surface").focus();
   await hiddenPage.keyboard.down("Tab");
-  await hiddenPage.waitForTimeout(150);
+  await hiddenPage.clock.fastForward(150);
   await hiddenPage.evaluate(() => {
     globalThis.visibleState = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await hiddenPage.waitForTimeout(700);
+  await hiddenPage.clock.fastForward(700);
   assert.equal(await hiddenPage.locator(fullscreenOverlay).count(), 0, "hidden page");
 
   const padPage = await openPage(t);
@@ -195,21 +267,21 @@ test("blur, hidden page, disconnected input, and unmount cancel pending Select h
   });
   await mount(padPage);
   await padPage.waitForFunction(() => deviceEvents.some((event) => event.data.down?.includes("select")));
-  await padPage.waitForTimeout(150);
+  await padPage.clock.fastForward(150);
   await padPage.evaluate(() => { pad.connected = false; });
   await padPage.waitForFunction(() => deviceEvents.some((event) =>
     event.options.channel === "controls.state" && event.data.down?.length === 0
   ));
-  await padPage.waitForTimeout(700);
+  await padPage.clock.fastForward(700);
   assert.equal(await padPage.locator(fullscreenOverlay).count(), 0, "disconnected input");
 
   const unmountPage = await openPage(t, "<!doctype html><body><div id='surface' tabindex='0'></div></body>");
   await mount(unmountPage);
   await unmountPage.locator("#surface").focus();
   await unmountPage.keyboard.down("Tab");
-  await unmountPage.waitForTimeout(150);
+  await unmountPage.clock.fastForward(150);
   await unmountPage.evaluate(() => document.querySelector("game-controls-input").remove());
-  await unmountPage.waitForTimeout(700);
+  await unmountPage.clock.fastForward(700);
   assert.equal(await unmountPage.locator(fullscreenOverlay).count(), 0, "unmount");
 });
 
@@ -284,7 +356,7 @@ test("overlay is a viewport modal dialog, closes explicitly, and unmount removes
     listeners: overlayProbe.fullscreenListeners.size,
   }), fullscreenOverlay);
   assert.deepEqual(cleanup, { dialogs: 0, listeners: 0 });
-  await page.waitForTimeout(850);
+  await page.clock.fastForward(850);
   assert.equal(await page.locator(fullscreenOverlay).count(), 0);
 });
 
@@ -368,7 +440,7 @@ test("real button click handlers call fullscreen APIs synchronously and reorder 
     open: true, order: ["show", "close", "show", "close", "show"], calls: 1, insideClick: [true],
     checked: "false", active: true, status: "当前为窗口模式",
   });
-  await page.waitForTimeout(100);
+  await page.clock.fastForward(100);
   assert.deepEqual(await page.evaluate(() => dialogOrder), ["show", "close", "show", "close", "show"]);
 
   const beforeKeyboardActivation = await page.evaluate(() => deviceEvents.length);
@@ -597,6 +669,19 @@ test("Custom held state clears on blur and hidden reconciliation without up edge
   assert.equal(await page.evaluate(() => deviceEvents.length), hiddenCount, "hidden Window must reject and not save Custom state");
 });
 
+test("a same-turn replacement claims controls before deferred disconnect cleanup", async (t) => {
+  const page = await openPage(t);
+  await mount(page);
+  await page.evaluate(() => {
+    const next = document.createElement("game-controls-input");
+    next.receiveRenderContext({ emitCustomEvent(name, data, options) { deviceEvents.push({ name, data, options }); } });
+    document.querySelector("game-controls-input").replaceWith(next);
+    deviceEvents.length = 0;
+  });
+  await sendCustom(page, ["left"]);
+  assert.deepEqual(await page.evaluate(() => deviceEvents.map((e) => e.options.channel)), ["controls.state", "controls.event"]);
+});
+
 test("disconnect removes the Custom listener and reclaimed ownership installs a fresh one", async (t) => {
   const page = await openPage(t);
   await mount(page);
@@ -630,11 +715,11 @@ test("Custom Select hold reuses the existing overlay lifecycle", async (t) => {
   await installFullscreenMock(page);
   await mount(page);
   await sendCustom(page, ["select"]);
-  await page.waitForSelector(`${fullscreenOverlay}[open]`, { timeout: 2_000 });
+  await finishSelectHold(page);
   await sendCustom(page, []);
   await page.keyboard.press("Escape");
   await sendCustom(page, ["select"]);
-  await page.waitForSelector(`${fullscreenOverlay}[open]`, { timeout: 2_000 });
+  await finishSelectHold(page);
   await sendCustom(page, []);
   assert.equal(await page.locator(fullscreenOverlay).count(), 1);
   assert.deepEqual(await page.evaluate(() => [fullscreenMock.enterCalls, fullscreenMock.exitCalls]), [0, 0]);
@@ -908,7 +993,7 @@ test("window regain with an empty baseline republishes controls.state and no eve
   assert.deepEqual(regained.map((event) => [event.name, event.options.channel, event.options.broadcast, event.data.down, event.data.action]), [
     ["input.state", "controls.state", "top-frame", [], undefined],
   ]);
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   assert.equal(await page.evaluate(() => deviceEvents.length), 1, "empty regain must not start State refresh");
 });
 
@@ -957,17 +1042,17 @@ test("refresh, disconnect, duplicate claim, and raw keyboard stay independent", 
   });
   assert.equal(duplicate, "duplicate");
   await page.keyboard.down("KeyZ");
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   const refreshed = await page.evaluate(() => deviceEvents.filter((event) => event.owner === "controls" && event.name === "input.state" && event.data.down?.includes("south")).length);
   assert.ok(refreshed >= 2);
   await page.keyboard.up("KeyZ");
   const afterEmpty = await page.evaluate(() => deviceEvents.length);
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   assert.equal(await page.evaluate(() => deviceEvents.length), afterEmpty);
   await page.keyboard.down("KeyX");
   await page.evaluate(() => document.querySelector("game-controls-input").remove());
   const stopped = await page.evaluate(() => deviceEvents.length);
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   assert.equal(await page.evaluate(() => deviceEvents.length), stopped);
   assert.equal(await page.evaluate(() => deviceEvents.at(-1).name === "input.state" && deviceEvents.at(-1).data.down?.length === 0), false);
   const reclaimed = await page.evaluate(() => {
@@ -988,12 +1073,14 @@ test("refresh, disconnect, duplicate claim, and raw keyboard stay independent", 
 });
 
 async function storagePage(t) {
-  const page = await openPage(t);
+  const page = await inputPage(t);
+  await page.clock.install();
   await page.route("http://localhost/controls", (route) => route.fulfill({
     contentType: "text/html", body: "<!doctype html><body><div id='surface' tabindex='0'></div></body>",
   }));
   await page.goto("http://localhost/controls");
   await page.addScriptTag({ path: browserBundle });
+  await page.addScriptTag({ path: settingsBundle });
   return page;
 }
 
@@ -1058,6 +1145,7 @@ test("swaps survive reload, apply to the first gamepad baseline, keyboard repeat
 
   await page.reload();
   await page.addScriptTag({ path: browserBundle });
+  await page.addScriptTag({ path: settingsBundle });
   await page.evaluate(() => {
     globalThis.pad = {
       index: 0, connected: true, mapping: "standard",
@@ -1098,6 +1186,7 @@ test("switching held controls refreshes the new snapshot without phantom edges o
   await page.evaluate(() => { deviceEvents.length = 0; });
   await faces(page).click();
   await shoulders(page).click();
+  await page.clock.fastForward(1000);
   await page.waitForFunction(() => deviceEvents.length >= 3);
   assert.deepEqual(await page.evaluate(() => deviceEvents.slice(0, 3).map((event) => event.data)), [
     { down: ["east", "rightTrigger"] }, { down: ["east", "rightBumper"] }, { down: ["east", "rightBumper"] },

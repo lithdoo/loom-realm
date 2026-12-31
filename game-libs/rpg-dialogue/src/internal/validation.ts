@@ -1,5 +1,5 @@
-import type { RenderDomainState, RenderNode, SubsystemScope, Frame } from "@loomrealm/subsystem";
-import { stringifyJson, utf8ByteLength, type JsonObject, type JsonValue } from "@loomrealm/wire";
+import type { SubsystemScope, Frame } from "@loomrealm/subsystem";
+import type { JsonObject } from "@loomrealm/wire";
 import {
   DEFAULT_RPG_DIALOGUE_Z_INDEX,
   type ConversationChoiceV0,
@@ -7,17 +7,6 @@ import {
   type DialogueCharacterV0,
   type DialogueHistoryEntryV0,
 } from "../model.js";
-
-const encoder = new TextEncoder();
-const MAX_ID_BYTES = 128;
-const MAX_ATTR_VALUE_BYTES = 4_096;
-const MAX_DATA_KEY_BYTES = 256;
-const MAX_DATA_MEMBERS = 16_384;
-const MAX_DATA_DEPTH = 32;
-const MAX_DATA_BYTES = 262_144;
-const MAX_RENDER_NODES = 16_384;
-const MAX_RENDER_TREE_DEPTH = 30;
-const MAX_RENDER_MESSAGE_BYTES = 1_048_576;
 
 function fail(path: string): never {
   throw new TypeError(`Invalid RPG Dialogue value at ${path}`);
@@ -36,10 +25,6 @@ export function unicodeScalarString(value: unknown): value is string {
     }
   }
   return true;
-}
-
-function byteLength(value: string): number {
-  return encoder.encode(value).byteLength;
 }
 
 export function plainDataObject(value: unknown): value is Record<string, unknown> {
@@ -85,58 +70,49 @@ function denseArray(value: unknown, path: string): readonly unknown[] {
 }
 
 function validateIdentity(value: unknown, path: string): asserts value is string {
-  if (!unicodeScalarString(value)) fail(path);
-  const bytes = byteLength(value);
-  if (bytes < 1 || bytes > MAX_ID_BYTES) fail(path);
+  if (!unicodeScalarString(value) || !value.length) fail(path);
 }
 
 function validateDisplay(value: unknown, path: string): asserts value is string {
-  if (!unicodeScalarString(value) || byteLength(value) > MAX_ATTR_VALUE_BYTES) fail(path);
+  if (!unicodeScalarString(value)) fail(path);
 }
 
 function validateOptionalDisplay(object: Record<string, unknown>, name: string, path: string): void {
   if (object[name] !== undefined) validateDisplay(object[name], `${path}.${name}`);
 }
 
-function validateJsonValue(value: unknown, depth: number, active: Set<object>, path: string): void {
-  if (value === null || typeof value === "boolean") return;
-  if (typeof value === "string") {
-    if (!unicodeScalarString(value)) fail(path);
-    return;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) fail(path);
-    return;
-  }
-  if (typeof value !== "object" || depth > MAX_DATA_DEPTH || active.has(value)) fail(path);
-  active.add(value);
-  try {
-    if (Array.isArray(value)) {
-      const entries = denseArray(value, path);
-      if (entries.length > MAX_DATA_MEMBERS) fail(path);
-      entries.forEach((entry, index) => validateJsonValue(entry, depth + 1, active, `${path}[${index}]`));
-      return;
-    }
-    if (!plainDataObject(value)) fail(path);
-    const entries = Object.entries(value);
-    if (entries.length > MAX_DATA_MEMBERS) fail(path);
-    for (const [key, entry] of entries) {
-      if (!unicodeScalarString(key) || byteLength(key) > MAX_DATA_KEY_BYTES) fail(path);
-      validateJsonValue(entry, depth + 1, active, `${path}.${key}`);
-    }
-  } finally {
-    active.delete(value);
-  }
-}
-
-export function compactJsonBytes(value: unknown): number {
-  return utf8ByteLength(stringifyJson(value as JsonValue));
-}
-
 function validateData(value: unknown, path: string): asserts value is JsonObject {
   if (!plainDataObject(value)) fail(path);
-  validateJsonValue(value, 1, new Set<object>(), path);
-  if (compactJsonBytes(value) > MAX_DATA_BYTES) fail(path);
+  // Keep ancestors distinct from completed objects. Shared subtrees are valid JSON.
+  const active = new Set<object>();
+  const completed = new Set<object>();
+  type Task = { kind: "visit"; value: unknown; path: string } | { kind: "leave"; value: object };
+  const stack: Task[] = [{ kind: "visit", value, path }];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.kind === "leave") {
+      active.delete(node.value);
+      completed.add(node.value);
+      continue;
+    }
+    const { value: item, path: at } = node;
+    if (item === null || typeof item === "boolean" || unicodeScalarString(item) ||
+        typeof item === "number" && Number.isFinite(item)) continue;
+    if (typeof item !== "object" || active.has(item)) fail(at);
+    if (completed.has(item)) continue;
+    active.add(item);
+    stack.push({ kind: "leave", value: item });
+    if (Array.isArray(item)) {
+      const entries = denseArray(item, at);
+      for (let i = entries.length - 1; i >= 0; i--) stack.push({ kind: "visit", value: entries[i], path: at + "[" + i + "]" });
+    } else {
+      if (!plainDataObject(item)) fail(at);
+      for (const [key, entry] of Object.entries(item)) {
+        if (!unicodeScalarString(key)) fail(at);
+        stack.push({ kind: "visit", value: entry, path: at + "." + key });
+      }
+    }
+  }
 }
 
 function validateChoice(value: unknown, index: number, ids: Set<string>): ConversationChoiceV0 {
@@ -234,7 +210,7 @@ export function validateConstructor(
   if (normalized.cancelable !== undefined && typeof normalized.cancelable !== "boolean") fail("options.cancelable");
   const zIndex = normalized.zIndex;
   if (zIndex !== undefined &&
-      (typeof zIndex !== "number" || !Number.isInteger(zIndex) || zIndex < -2_147_483_648 || zIndex > 2_147_483_647)) {
+      (typeof zIndex !== "number" || !Number.isSafeInteger(zIndex))) {
     fail("options.zIndex");
   }
   return {
@@ -243,24 +219,4 @@ export function validateConstructor(
     cancelable: normalized.cancelable === true,
     zIndex: zIndex === undefined ? DEFAULT_RPG_DIALOGUE_Z_INDEX : zIndex as number,
   };
-}
-
-function countNodes(node: RenderNode, depth: number): number {
-  if (depth > MAX_RENDER_TREE_DEPTH) fail("projection.roots");
-  let count = 1;
-  for (const child of node.children) count += countNodes(child, depth + 1);
-  return count;
-}
-
-export function validateProjection(state: RenderDomainState): void {
-  const count = state.roots.reduce((total, root) => total + countNodes(root, 1), 0);
-  if (count > MAX_RENDER_NODES) fail("projection.roots");
-  const envelope = {
-    type: "render.snapshot",
-    domainId: "d".repeat(128),
-    revision: Number.MAX_SAFE_INTEGER,
-    zIndex: state.zIndex,
-    roots: state.roots,
-  };
-  if (compactJsonBytes(envelope) > MAX_RENDER_MESSAGE_BYTES) fail("projection");
 }

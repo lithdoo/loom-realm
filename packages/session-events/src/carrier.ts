@@ -1,5 +1,5 @@
 import type { MessageCarrier } from "@loomrealm/foundation";
-import type { JsonValue } from "@loomrealm/wire";
+import { createFramedJsonChannel, type JsonValue } from "@loomrealm/wire";
 import {
   isSessionEventFailure,
   sessionEventError,
@@ -16,19 +16,17 @@ import type {
   SessionEventSubscriptionCloseReason,
 } from "./model.js";
 import {
-  snapshotJsonValue,
+  isUnicodeScalarString,
   validateChannels,
   validatePublish,
 } from "./validation.js";
 import { SessionEventDelivery } from "./subscription.js";
 
 const PROTOCOL = "loomrealm.session-events/1";
-const MAX_PENDING_REQUESTS = 256;
-const MAX_SUBSCRIPTION_CORRELATIONS = 320;
-const MAX_OUTBOUND_MESSAGES = 256;
-const MAX_OUTBOUND_BYTES = 32 * 1024 * 1024;
-const MAX_MESSAGE_BYTES = 1024 * 1024;
-
+// Keep progress coupled to valid replies, not the speed of a local send.
+// The backlog retains request snapshots if the peer stops responding.
+const IN_FLIGHT_WINDOW = 8;
+const MAX_WAITING_REQUESTS = 256;
 type RequestKind = "publish" | "subscribe" | "unsubscribe";
 
 interface PendingRequest<T = unknown> {
@@ -40,46 +38,8 @@ interface PendingRequest<T = unknown> {
 }
 
 interface RequestOperation<T> {
-  readonly id: number | null;
   readonly dispatched: Promise<void>;
   readonly result: Promise<T>;
-}
-
-interface OutboundLane {
-  tail: Promise<void>;
-  failure: unknown | null;
-  messages: number;
-  bytes: number;
-}
-
-const lanes = new WeakMap<MessageCarrier, OutboundLane>();
-
-function laneFor(carrier: MessageCarrier): OutboundLane {
-  let lane = lanes.get(carrier);
-  if (lane === undefined) {
-    lane = { tail: Promise.resolve(), failure: null, messages: 0, bytes: 0 };
-    lanes.set(carrier, lane);
-  }
-  return lane;
-}
-
-function send(carrier: MessageCarrier, value: unknown): Promise<void> {
-  const text = JSON.stringify(value);
-  const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > MAX_MESSAGE_BYTES) return Promise.reject(new Error("Session Event message limit exceeded"));
-  const lane = laneFor(carrier);
-  if (lane.messages + 1 > MAX_OUTBOUND_MESSAGES || lane.bytes + bytes > MAX_OUTBOUND_BYTES) {
-    return Promise.reject(new Error("Session Event outbound queue exceeded"));
-  }
-  lane.messages += 1;
-  lane.bytes += bytes;
-  const operation = lane.tail.then(async () => {
-    if (lane.failure !== null) throw lane.failure;
-    try { await carrier.send(text); }
-    catch (error) { lane.failure = error; throw error; }
-  });
-  lane.tail = operation.catch(() => undefined);
-  return operation.finally(() => { lane.messages -= 1; lane.bytes -= bytes; });
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -106,14 +66,6 @@ function positiveInteger(value: unknown): number {
   return value as number;
 }
 
-function parse(text: string): Record<string, unknown> {
-  if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_MESSAGE_BYTES) {
-    throw new TypeError("Invalid Session Event protocol message");
-  }
-  try { return object(JSON.parse(text)); }
-  catch { throw new TypeError("Invalid Session Event protocol message"); }
-}
-
 function failureObject(error: unknown): Readonly<Record<string, unknown>> {
   if (!isSessionEventFailure(error)) {
     throw new TypeError("Cannot encode an unknown Session Event failure");
@@ -134,14 +86,14 @@ function decodeFailure(value: unknown): SessionEventError {
 function decodeEvent(value: unknown): SessionEvent {
   const record = exact(value, ["channel", "type", "payload", "source"]);
   const source = exact(record.source, ["subsystemKey"]);
-  if (typeof source.subsystemKey !== "string" || source.subsystemKey.length === 0) {
+  if (!isUnicodeScalarString(source.subsystemKey) || source.subsystemKey.length === 0) {
     throw new TypeError("Invalid Session Event source");
   }
   const validated = validatePublish(record.channel, record.type, record.payload);
   return Object.freeze({
     channel: validated.channel,
     type: validated.type,
-    payload: snapshotJsonValue(validated.payload),
+    payload: validated.payload,
     source: Object.freeze({ subsystemKey: source.subsystemKey }),
   });
 }
@@ -159,20 +111,16 @@ class RemoteSubscription extends SessionEventDelivery {
   }
 }
 
-type RemoteSubscriptionCorrelation =
-  | {
-      readonly state: "live";
-      readonly handle: RemoteSubscription;
-    }
-  | {
-      readonly state: "retiring";
-      readonly handle: RemoteSubscription;
-      readonly unsubscribeRequestId: number;
-    };
+interface RemoteSubscriptionCorrelation {
+  readonly state: "live" | "retiring";
+  readonly handle: RemoteSubscription;
+}
 
 export function createSessionEventCarrierBinding(
   carrier: MessageCarrier,
 ): SessionEventPhysicalBinding {
+  const channel = createFramedJsonChannel(carrier);
+  const send = (value: unknown) => channel.send(value as JsonValue);
   let nextId = 1;
   let lifecycle: "live" | "binding-terminal" = "live";
   let highestSubscriptionId = 0;
@@ -182,6 +130,16 @@ export function createSessionEventCarrierBinding(
   // RETIRED is absence with id <= highestSubscriptionId; BINDING_TERMINAL is
   // the binding lifecycle above. No per-subscription tombstone is retained.
   const subscriptions = new Map<number, RemoteSubscriptionCorrelation>();
+  const retirements = new Set<number>();
+  let retiring = false;
+  const waiting = new Map<number, { start(): void; reject(cause: unknown): void }>();
+  const pump = () => {
+    for (const [id, entry] of waiting) {
+      if (pending.size - waiting.size >= IN_FLIGHT_WINDOW) break;
+      waiting.delete(id);
+      entry.start();
+    }
+  };
   let settleTerminal!: (reason: SessionEventBindingTerminalReason) => void;
   const terminal = new Promise<SessionEventBindingTerminalReason>((resolve) => { settleTerminal = resolve; });
 
@@ -189,7 +147,10 @@ export function createSessionEventCarrierBinding(
     if (lifecycle === "binding-terminal") return;
     lifecycle = "binding-terminal";
     for (const request of pending.values()) request.reject(cause);
+    for (const request of waiting.values()) request.reject(cause);
+    waiting.clear();
     pending.clear();
+    retirements.clear();
     for (const subscription of subscriptions.values()) subscription.handle.terminate(reason);
     subscriptions.clear();
     settleTerminal(reason);
@@ -201,9 +162,11 @@ export function createSessionEventCarrierBinding(
       const result = Promise.reject<T>(error);
       void dispatched.catch(() => undefined);
       void result.catch(() => undefined);
-      return Object.freeze({ id: null, dispatched, result });
+      return Object.freeze({ dispatched, result });
     };
-    if (lifecycle === "binding-terminal" || pending.size >= MAX_PENDING_REQUESTS || nextId === Number.MAX_SAFE_INTEGER) {
+    // Retirement uses one reserved entry and obeys the same request-ID FIFO.
+    const saturated = method !== "unsubscribe" && waiting.size >= MAX_WAITING_REQUESTS;
+    if (lifecycle === "binding-terminal" || saturated || nextId === Number.MAX_SAFE_INTEGER) {
       return rejected(sessionEventError("BINDING_UNAVAILABLE", "Session Event carrier is unavailable"));
     }
     const id = nextId++;
@@ -218,54 +181,56 @@ export function createSessionEventCarrierBinding(
       resolve,
       reject,
     });
-    const dispatched = send(carrier, { protocol: PROTOCOL, type: "request", id, method, params })
-      .catch((error) => {
-        pending.delete(id);
-        reject(error);
-        failClosed(error);
-        void carrier.close().catch(() => undefined);
-        throw error;
+    const dispatched = new Promise<void>((accept, deny) => {
+      waiting.set(id, {
+        start() {
+          void send({ protocol: PROTOCOL, type: "request", id, method, params }).then(accept, (error) => {
+            deny(error);
+            failClosed(error);
+            void carrier.close().catch(() => undefined);
+          });
+        },
+        reject: deny,
       });
-    return Object.freeze({ id, dispatched, result });
-  };
-
-  const localClose = (
-    subscription: RemoteSubscription,
-    _reason: SessionEventSubscriptionCloseReason,
-  ) => {
-    const correlation = subscriptions.get(subscription.id);
-    if (correlation === undefined || correlation.state !== "live") return;
-    if (lifecycle === "binding-terminal") return;
-    const operation = request("unsubscribe", { subscriptionId: subscription.id }, (value) => {
-      exact(value, []);
     });
-    if (operation.id === null) {
-      void operation.dispatched.catch((error) => failClosed(error));
-      void operation.result.catch((error) => failClosed(error));
-      return;
-    }
-    subscriptions.set(subscription.id, Object.freeze({
-      state: "retiring" as const,
-      handle: subscription,
-      unsubscribeRequestId: operation.id,
-    }));
-    void operation.dispatched.catch((error) => failClosed(error));
-    void operation.result.then(
-      () => {
-        const current = subscriptions.get(subscription.id);
-        if (
-          current?.state === "retiring" &&
-          current.unsubscribeRequestId === operation.id
-        ) subscriptions.delete(subscription.id);
-      },
-      (error) => failClosed(error),
-    );
+    pump();
+    return Object.freeze({ dispatched, result });
   };
 
+  // Hold only IDs of existing handles. Coalescing closes avoids a burst of
+  // control requests and preserves ordinary traffic while the peer retires.
+  const drainRetirements = async () => {
+    if (retiring) return;
+    retiring = true;
+    try {
+      for (const subscriptionId of retirements) {
+        retirements.delete(subscriptionId);
+        if (subscriptions.get(subscriptionId)?.state !== "retiring") continue;
+        const operation = request("unsubscribe", { subscriptionId }, (value) => { exact(value, []); });
+        await Promise.all([operation.dispatched, operation.result]);
+        subscriptions.delete(subscriptionId);
+      }
+    } catch (error) {
+      failClosed(error);
+      void carrier.close().catch(() => undefined);
+    } finally {
+      retiring = false;
+    }
+  };
+
+  const localClose = (subscription: RemoteSubscription) => {
+    if (lifecycle === "binding-terminal" || subscriptions.get(subscription.id)?.state !== "live") return;
+    subscriptions.set(subscription.id, { state: "retiring", handle: subscription });
+    retirements.add(subscription.id);
+    void drainRetirements();
+  };
+
+  // Consume the final accepted response before ending outstanding calls.
+  // The framed reader handles physical closure even if raw next() stalls.
   void (async () => {
     try {
-      for await (const text of carrier.messages()) {
-        const message = parse(text);
+      for await (const value of channel.messages()) {
+        const message = object(value);
         if (message.protocol !== PROTOCOL) throw new TypeError("Wrong Session Event protocol");
         if (message.type === "response") {
           const shaped = message.ok === true
@@ -273,11 +238,12 @@ export function createSessionEventCarrierBinding(
             : exact(message, ["protocol", "type", "id", "ok", "failure"]);
           const id = positiveInteger(shaped.id);
           const correlation = pending.get(id);
-          if (correlation === undefined) throw new TypeError("Impossible Session Event response correlation");
-          pending.delete(id);
+          if (waiting.has(id) || correlation === undefined) throw new TypeError("Impossible Session Event response correlation");
           if (shaped.ok === true) correlation.resolve(correlation.decode(shaped.result));
           else if (shaped.ok === false) correlation.reject(decodeFailure(shaped.failure));
           else throw new TypeError("Invalid Session Event response outcome");
+          pending.delete(id);
+          pump();
           continue;
         }
         if (message.type === "event") {
@@ -308,6 +274,7 @@ export function createSessionEventCarrierBinding(
           // A terminal is the peer's definitive retirement evidence. Remove the
           // physical correlation before settling the author handle so its local
           // terminal callback cannot emit a redundant unsubscribe.
+          retirements.delete(subscriptionId);
           subscriptions.delete(subscriptionId);
           if (subscription.state === "live") subscription.handle.terminate(shaped.reason);
           continue;
@@ -320,10 +287,6 @@ export function createSessionEventCarrierBinding(
       try { await carrier.close(); } catch {}
     }
   })();
-  void carrier.closed.then(
-    (fact) => failClosed(fact),
-    (cause) => failClosed(cause),
-  );
 
   return Object.freeze({
     publish(channel: string, type: string, payload: JsonValue): SessionEventBindingPublishDispatch {
@@ -342,10 +305,9 @@ export function createSessionEventCarrierBinding(
       const operation = request("subscribe", { channels: validated }, (value) => {
         const result = exact(value, ["subscriptionId"]);
         const id = positiveInteger(result.subscriptionId);
-        if (
-          id <= highestSubscriptionId || subscriptions.has(id) ||
-          subscriptions.size >= MAX_SUBSCRIPTION_CORRELATIONS
-        ) throw new TypeError("Duplicate or excessive Session Event subscription identity");
+        if (id <= highestSubscriptionId || subscriptions.has(id)) {
+          throw new TypeError("Duplicate Session Event subscription identity");
+        }
         highestSubscriptionId = id;
         const handle = new RemoteSubscription(id, listener, localClose);
         subscriptions.set(id, Object.freeze({ state: "live" as const, handle }));
@@ -399,6 +361,8 @@ export function serveSessionEventCarrier(
   binding: SessionEventPhysicalBinding,
   carrier: MessageCarrier,
 ): SessionEventCarrierServer {
+  const channel = createFramedJsonChannel(carrier);
+  const send = (value: unknown) => channel.send(value as JsonValue);
   let nextSubscriptionId = 1;
   let lastRequestId = 0;
   let closed = false;
@@ -413,7 +377,7 @@ export function serveSessionEventCarrier(
     try { void Promise.resolve(binding.close()).catch(() => undefined); } catch {}
     settle();
   };
-  const response = (id: number, ok: boolean, body: unknown) => send(carrier, {
+  const response = (id: number, ok: boolean, body: unknown) => send({
     protocol: PROTOCOL,
     type: "response",
     id,
@@ -423,8 +387,9 @@ export function serveSessionEventCarrier(
 
   void (async () => {
     try {
-      for await (const text of carrier.messages()) {
-        const message = exact(parse(text), ["protocol", "type", "id", "method", "params"]);
+      for await (const value of channel.messages()) {
+        if (closed) break;
+        const message = exact(object(value), ["protocol", "type", "id", "method", "params"]);
         if (message.protocol !== PROTOCOL || message.type !== "request") {
           throw new TypeError("Invalid Session Event request envelope");
         }
@@ -445,17 +410,18 @@ export function serveSessionEventCarrier(
             const subscriptionId = nextSubscriptionId++;
             const subscription = await binding.subscribe(request.channels, async (event) => {
               try {
-                await send(carrier, { protocol: PROTOCOL, type: "event", subscriptionId, event });
+                await send({ protocol: PROTOCOL, type: "event", subscriptionId, event });
               } catch (error) {
                 try { await carrier.close(); } catch {}
                 throw error;
               }
             });
+            if (closed) { subscription.close(); return; }
             subscriptions.set(subscriptionId, subscription);
             void subscription.closed.then(async ({ reason }) => {
               if (subscriptions.get(subscriptionId) !== subscription) return;
               subscriptions.delete(subscriptionId);
-              try { await send(carrier, { protocol: PROTOCOL, type: "terminal", subscriptionId, reason }); }
+              try { await send({ protocol: PROTOCOL, type: "terminal", subscriptionId, reason }); }
               catch { try { await carrier.close(); } catch {} }
             });
             await response(id, true, Object.freeze({ subscriptionId }));

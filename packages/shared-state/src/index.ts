@@ -25,7 +25,6 @@ export type {
   SharedStateTransaction,
 } from "./model.js";
 export {
-  SHARED_STATE_LIMITS,
   prepareSharedStateDefinition,
 } from "./validation.js";
 export {

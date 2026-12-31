@@ -51,7 +51,7 @@ async function waitFor(predicate, message, timeout = 10_000) {
   }
 }
 
-export async function runM11RenderVertical() {
+export async function runM11RenderVertical({ largeSnapshot = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "loomrealm-m11-vertical-"));
   const broker = new DesktopDataConnectionBroker({ candidateId: (() => {
     let value = 0;
@@ -84,7 +84,8 @@ export async function runM11RenderVertical() {
       };
       const makeState = (phase) => ({
         zIndex: 7,
-        roots: [{ key: "hero", tag: "sprite", attrs: { phase }, data: { hp: 10 }, children: [] }],
+        roots: [{ key: "hero", tag: "sprite", attrs: { phase },
+          data: ${largeSnapshot ? '{ hp: 10, description: "地".repeat(400_000) }' : '{ hp: 10 }'}, children: [] }],
       });
       export default (scope) => {
         const domain = scope.createRenderDomain(makeState("initial"));

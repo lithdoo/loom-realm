@@ -1,6 +1,5 @@
 import {
   assertJsonValue,
-  utf8ByteLength,
   type JsonValue,
 } from "@loomrealm/wire";
 import type {
@@ -302,8 +301,7 @@ export class FrameRuntime implements PresentationRuntimeFacts {
     if (!this.canAcceptFrames()) throw new FrameClosedError();
     if (
       typeof subsystem !== "string" ||
-      utf8ByteLength(subsystem) < 1 ||
-      utf8ByteLength(subsystem) > 256
+      subsystem.length === 0
     ) {
       throw new TypeError("Invalid target subsystem key");
     }

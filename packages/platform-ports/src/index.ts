@@ -14,7 +14,7 @@ export interface RuntimeControlBinding {
 }
 
 /**
- * Supplies fresh ASCII opaque material (1..128 bytes, at least 128 bits of
+ * Supplies fresh nonempty ASCII opaque material (at least 128 bits of
  * unpredictability for security-sensitive use). The generator owns no
  * identity or credential authority and must not interpret the result.
  */

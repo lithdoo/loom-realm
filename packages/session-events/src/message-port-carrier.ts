@@ -8,8 +8,10 @@ interface PortMessageEvent { readonly data: unknown }
 
 export interface SessionEventMessagePort {
   postMessage(message: string): void;
+  addEventListener(type: "close", listener: () => void): void;
   addEventListener(type: "message", listener: (event: PortMessageEvent) => void): void;
   addEventListener(type: "messageerror", listener: (event: unknown) => void): void;
+  removeEventListener(type: "close", listener: () => void): void;
   removeEventListener(type: "message", listener: (event: PortMessageEvent) => void): void;
   removeEventListener(type: "messageerror", listener: (event: unknown) => void): void;
   start?(): void;
@@ -31,6 +33,7 @@ export function createSessionEventMessagePortCarrier(
   const queue: string[] = [];
   const waiters: Waiter[] = [];
   let queuedBytes = 0;
+  let sendTurn: Promise<void> | undefined;
   let terminal: CarrierClosed | null = null;
   let settleClosed!: (fact: CarrierClosed) => void;
   const closed = new Promise<CarrierClosed>((resolve) => { settleClosed = resolve; });
@@ -38,6 +41,7 @@ export function createSessionEventMessagePortCarrier(
   const finish = (fact: CarrierClosed) => {
     if (terminal !== null) return;
     terminal = Object.freeze(fact);
+    port.removeEventListener("close", onClose);
     port.removeEventListener("message", onMessage);
     port.removeEventListener("messageerror", onMessageError);
     while (waiters.length > 0) waiters.shift()!.resolve({ done: true, value: undefined });
@@ -68,6 +72,9 @@ export function createSessionEventMessagePortCarrier(
     queuedBytes += bytes;
   };
   const onMessageError = (event: unknown) => finish({ kind: "lost", cause: event });
+  // A worker or peer can close the native port without a protocol sentinel.
+  const onClose = () => finish({ kind: "lost", cause: new Error("MessagePort peer disconnected") });
+  port.addEventListener("close", onClose);
   port.addEventListener("message", onMessage);
   port.addEventListener("messageerror", onMessageError);
   port.start?.();
@@ -75,12 +82,15 @@ export function createSessionEventMessagePortCarrier(
   let readerClaimed = false;
   return Object.freeze({
     async send(message: string) {
+      if (sendTurn) await sendTurn;
       if (terminal !== null) throw new Error("Session Event MessagePort is closed");
       if (typeof message !== "string" || message === CLOSE_SENTINEL) {
         throw new TypeError("Invalid Session Event MessagePort unit");
       }
       port.postMessage(message);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      // Acceptance is the successful post. Pace the next unit separately so
+      // a later close cannot retroactively turn this into a failed dispatch.
+      sendTurn = new Promise<void>((resolve) => setTimeout(resolve, 0));
     },
     messages(): AsyncIterable<string> {
       if (readerClaimed) throw new Error("Session Event MessagePort stream already acquired");

@@ -10,6 +10,8 @@ let product: Awaited<ReturnType<typeof startDesktopProduct>> | null = null;
 let signalTermination: Promise<void> | null = null;
 const entryLifetime = new AbortController();
 const installationRoot = process.env.LOOMREALM_DESKTOP_INSTALLATION_ROOT;
+const windowIntent = process.env.LOOMREALM_DESKTOP_WINDOW;
+const deadlines = process.env.LOOMREALM_DESKTOP_DEADLINES;
 if (installationRoot === undefined) throw new Error("LOOMREALM_DESKTOP_INSTALLATION_ROOT is required");
 const terminate = (signal: NodeJS.Signals) => {
   entryLifetime.abort(new Error(`Desktop received ${signal}`));
@@ -23,6 +25,8 @@ process.once("SIGINT", () => terminate("SIGINT"));
 
 void startDesktopProduct({
   installationRoot,
+  window: windowIntent === undefined ? undefined : JSON.parse(windowIntent),
+  deadlines: deadlines === undefined ? undefined : JSON.parse(deadlines),
   signal: entryLifetime.signal,
   ...(observe === undefined ? {} : { observe }),
 }).then((started) => { product = started; }, (cause) => {

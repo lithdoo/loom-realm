@@ -95,7 +95,8 @@ export function createPresentationResourceClient(
       let canonicalPath: string;
       try { canonicalPath = canonicalDatabasePath(databasePath); }
       catch { throw new PresentationResourceError("CONTENT_INVALID"); }
-      if (!validSegment(namespace, false) || !validSegment(key, true) || !VERSION.test(expectedContentVersion)) {
+      if (!validSegment(namespace, false) || !validSegment(key, true) ||
+          typeof expectedContentVersion !== "string" || !VERSION.test(expectedContentVersion)) {
         throw new PresentationResourceError("CONTENT_INVALID");
       }
       if (options !== undefined && (options === null || typeof options !== "object" ||
@@ -105,8 +106,15 @@ export function createPresentationResourceClient(
       }
       if (lifetimeSignal.aborted || options?.signal?.aborted) throw new PresentationResourceError("CONTENT_CANCELLED");
       const combined = abortSignal(options?.signal, lifetimeSignal);
+      let abort!: () => void;
       try {
-        const resource = await client.resource(canonicalPath, namespace, key, expectedContentVersion, combined.signal);
+        const resource = await new Promise<PresentationResource>((resolve, reject) => {
+          abort = () => reject(new RendererResourceError("cancelled"));
+          combined.signal.addEventListener("abort", abort, { once: true });
+          client.resource(canonicalPath, namespace, key, expectedContentVersion, combined.signal).then(resolve, reject);
+        });
+        if (combined.signal.aborted) throw new RendererResourceError("cancelled");
+        if (resource.contentVersion !== expectedContentVersion) throw new RendererResourceError("conflict");
         return Object.freeze({
           bytes: new Uint8Array(resource.bytes),
           mime: resource.mime,
@@ -116,6 +124,7 @@ export function createPresentationResourceClient(
         if (combined.signal.aborted) throw new PresentationResourceError("CONTENT_CANCELLED");
         throw mapError(cause);
       } finally {
+        combined.signal.removeEventListener("abort", abort);
         combined.dispose();
       }
     },

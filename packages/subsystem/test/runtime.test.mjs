@@ -707,6 +707,17 @@ test("Runtime-fatal call never re-enters the business continuation", async () =>
 
 test("Runtime Control request timeout has one Host-owned failure classification", async () => {
   const never = new Promise(() => {});
+  const pending = new Set();
+  const policy = {
+    ...defaultPolicy,
+    scheduler: {
+      schedule(ms, callback) {
+        const deadline = { ms, callback };
+        pending.add(deadline);
+        return () => pending.delete(deadline);
+      },
+    },
+  };
   let failedValue;
   const session = await createSession(
     defineSubsystem(() => ({
@@ -723,11 +734,17 @@ test("Runtime Control request timeout has one Host-owned failure classification"
         await never;
       },
     },
+    policy,
   );
 
   await session.main.frame.initialize({ frameId: "root", input: null });
   await session.main.frame.activate({ frameId: "root", activationId: "a1" });
   await waitFor(() => session.calls.length === 1, "pending frame.call");
+  assert.equal(pending.size, 1);
+  const [deadline] = pending;
+  assert.equal(deadline.ms, policy.frameDeadlineMs);
+  pending.delete(deadline);
+  deadline.callback();
 
   await assert.rejects(
     session.runtime,

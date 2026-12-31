@@ -213,20 +213,20 @@ function validateOptions(options: RunSubsystemOptions): void {
   ) {
     throw new TypeError("Invalid Subsystem Runtime Control policy");
   }
-  if (!Number.isInteger(policy.helloDeadlineMs) || policy.helloDeadlineMs <= 0) {
+  if (!Number.isInteger(policy.helloDeadlineMs) || policy.helloDeadlineMs <= 0 || policy.helloDeadlineMs > 2_147_483_647) {
     throw new TypeError("Invalid helloDeadlineMs");
   }
   if (
     !Number.isInteger(policy.frameDeadlineMs) ||
-    policy.frameDeadlineMs < 1000 ||
-    policy.frameDeadlineMs > 300000
+    policy.frameDeadlineMs < 1 ||
+    policy.frameDeadlineMs > 2_147_483_647
   ) {
     throw new TypeError("Invalid frameDeadlineMs");
   }
   if (
     !Number.isInteger(policy.terminalCleanupDeadlineMs) ||
     policy.terminalCleanupDeadlineMs <= 0 ||
-    policy.terminalCleanupDeadlineMs > 300000
+    policy.terminalCleanupDeadlineMs > 2_147_483_647
   ) {
     throw new TypeError("Invalid terminalCleanupDeadlineMs");
   }

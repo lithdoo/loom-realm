@@ -222,7 +222,12 @@ test("history receives transient events and pointer/touch do not create business
     history.append(entry);
     document.body.append(conversation, history);
     await Promise.resolve();
+    const panel = history.shadowRoot.querySelector(".panel");
+    panel.style.maxHeight = "40px";
+    const scrolls = [];
+    panel.scrollBy = ({ top }) => scrolls.push(Math.sign(top));
     history.receiveRenderEvent({ name: "scroll-to-latest", data: {} });
+    const atEnd = panel.scrollTop > 0 && Math.abs(panel.scrollHeight - panel.scrollTop - panel.clientHeight) <= 1;
     history.receiveRenderEvent({ name: "scroll-up", data: {} });
     history.receiveRenderEvent({ name: "scroll-down", data: {} });
     for (const type of ["pointerdown", "pointerup", "click", "touchstart", "touchend"]) {
@@ -230,9 +235,10 @@ test("history receives transient events and pointer/touch do not create business
       conversation.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
       history.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
     }
-    return { emitted, historyEvents: history._events, entryText: entry.shadowRoot.textContent.replace(/\s+/g, " ").trim() };
+    return { emitted, atEnd, scrolls, entryText: entry.shadowRoot.textContent.replace(/\s+/g, " ").trim() };
   });
   assert.deepEqual(result.emitted, []);
-  assert.deepEqual(result.historyEvents, ["scroll-to-latest", "scroll-up", "scroll-down"]);
+  assert.ok(result.atEnd);
+  assert.deepEqual(result.scrolls, [-1, 1]);
   assert.match(result.entryText, /Guide:Past/);
 });

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { RendererControlBinding } from "@loomrealm/platform-ports";
 import WebSocket, { WebSocketServer } from "ws";
-import { DEFAULT_DATA_BUFFER_POLICY } from "./data-websocket.js";
+import { WEBSOCKET_WINDOW } from "./websocket-window.js";
 import { createRendererControlWebSocketCarrier } from "./renderer-control-websocket.js";
 
 interface AcquireWaiter {
@@ -23,6 +23,7 @@ interface DocumentWaiter {
 
 interface ControlEndpoint {
   readonly href: string;
+  readonly lifetime: AbortSignal;
   close(cause: unknown): void;
 }
 
@@ -30,6 +31,7 @@ export interface LoopbackRendererDocument {
   readonly rendererControlToken: string;
   readonly controlEndpoint: string;
   readonly rendererIdentity: string;
+  readonly lifetime: AbortSignal;
   retire(cause?: unknown): void;
 }
 
@@ -44,11 +46,13 @@ function listen(server: WebSocketServer): Promise<void> {
 
 async function createControlEndpoint(waiter: AcquireWaiter): Promise<ControlEndpoint> {
   const path = `/_lr/control/${randomBytes(32).toString("base64url")}`;
+  const lifetime = new AbortController();
   let claimed = false;
   let delivered = false;
   let socket: WebSocket | null = null;
   let terminal = false;
   const server = new WebSocketServer({
+    maxPayload: WEBSOCKET_WINDOW.maxBytes,
     host: "127.0.0.1",
     port: 0,
     path,
@@ -59,25 +63,34 @@ async function createControlEndpoint(waiter: AcquireWaiter): Promise<ControlEndp
     },
   });
   await listen(server);
+  const close = (cause: unknown) => {
+    if (terminal) return;
+    terminal = true;
+    waiter.signal.removeEventListener("abort", cancel);
+    lifetime.abort(cause);
+    if (!delivered) waiter.reject(cause);
+    try { server.close(); } catch {}
+    try { socket?.close(1000); } catch {}
+  };
+  const cancel = () => close(waiter.signal.reason);
+  // The request no longer belongs to pendingAcquire once pairing starts.
+  // Its cancellation must now retire this endpoint until socket handoff.
+  waiter.detach();
+  waiter.signal.addEventListener("abort", cancel, { once: true });
   server.once("connection", (connected) => {
     if (terminal || waiter.signal.aborted) { connected.close(1008); return; }
     socket = connected;
+    connected.once("close", () => lifetime.abort(new Error("Renderer Control closed")));
     delivered = true;
-    waiter.detach();
-    waiter.resolve(createRendererControlWebSocketCarrier(connected, DEFAULT_DATA_BUFFER_POLICY));
+    waiter.signal.removeEventListener("abort", cancel);
+    waiter.resolve(createRendererControlWebSocketCarrier(connected));
     server.close();
   });
   const address = server.address() as AddressInfo;
   return {
     href: `ws://127.0.0.1:${address.port}${path}`,
-    close(cause) {
-      if (terminal) return;
-      terminal = true;
-      waiter.detach();
-      if (!delivered) waiter.reject(cause);
-      try { server.close(); } catch {}
-      try { socket?.close(1000); } catch {}
-    },
+    lifetime: lifetime.signal,
+    close,
   };
 }
 
@@ -136,13 +149,21 @@ export class LoopbackRendererControlBinding {
   private tryPair(): void {
     if (this.closed || this.pairing || this.pendingAcquire === null || this.pendingDocument === null) return;
     const acquire = this.pendingAcquire;
-    const document = this.pendingDocument;
+    let document = this.pendingDocument;
     this.pendingAcquire = null;
     this.pendingDocument = null;
     document.detach();
     this.pairing = true;
     void createControlEndpoint(acquire).then((endpoint) => {
       this.pairing = false;
+      if (this.pendingDocument) {
+        // A newer navigation superseded this one while listen() was pending.
+        // The endpoint hasn't been disclosed yet. Give it to the latest one.
+        document.reject(new Error("Renderer document superseded"));
+        document = this.pendingDocument;
+        this.pendingDocument = null;
+        document.detach();
+      }
       if (this.closed || acquire.signal.aborted || document.signal.aborted) {
         endpoint.close(acquire.signal.reason ?? document.signal.reason ?? new Error("Renderer document cancelled"));
         document.reject(document.signal.reason ?? new Error("Renderer document cancelled"));
@@ -154,6 +175,7 @@ export class LoopbackRendererControlBinding {
         rendererControlToken: acquire.token,
         controlEndpoint: endpoint.href,
         rendererIdentity: randomBytes(32).toString("base64url"),
+        lifetime: endpoint.lifetime,
         retire: (cause: unknown = new Error("Renderer document retired")) => {
           if (retired) return;
           retired = true;
@@ -163,6 +185,7 @@ export class LoopbackRendererControlBinding {
         },
       });
       document.signal.addEventListener("abort", onAbort, { once: true });
+      endpoint.lifetime.addEventListener("abort", () => candidate.retire(endpoint.lifetime.reason), { once: true });
       this.currentDocument = candidate;
       document.resolve(candidate);
       this.tryPair();

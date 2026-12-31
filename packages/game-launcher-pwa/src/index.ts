@@ -7,10 +7,10 @@ import {
   prepareSharedStateDefinition,
   type PreparedSharedStateDefinition,
 } from "@loomrealm/shared-state";
-import { utf8ByteLength, type JsonValue } from "@loomrealm/wire";
+import type { JsonValue } from "@loomrealm/wire";
 import { init as initializeModuleLexer, parse as parseModule } from "es-module-lexer";
 
-const MODULE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MODULE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const VERSION = /^sha256:[0-9a-f]{64}$/;
 
 export type PwaLauncherErrorCode =
@@ -56,7 +56,7 @@ function exactObject(
 }
 
 function validSubsystemKey(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || utf8ByteLength(value) > 256) return false;
+  if (typeof value !== "string" || value.length === 0) return false;
   for (let index = 0; index < value.length; index += 1) {
     const unit = value.charCodeAt(index);
     if (unit >= 0xd800 && unit <= 0xdbff) {
@@ -80,7 +80,7 @@ export interface PwaLaunchManifestV1 {
 
 export function validatePwaLogicalModule(value: unknown): string {
   if (
-    typeof value !== "string" || value.length === 0 || utf8ByteLength(value) > 512 ||
+    typeof value !== "string" || value.length === 0 ||
     !value.endsWith(".mjs") || value.includes("\\") || value.includes(":")
   ) return fail("SUBSYSTEM_MODULE_INVALID");
   const segments = value.split("/");
@@ -278,9 +278,9 @@ export interface PwaPrepareDependencies {
 function freezeRunnerPolicy(value: PwaRunnerPolicy): PwaRunnerPolicy {
   if (
     value === null || typeof value !== "object" ||
-    !Number.isInteger(value.helloDeadlineMs) || value.helloDeadlineMs < 1 ||
-    !Number.isInteger(value.frameDeadlineMs) || value.frameDeadlineMs < 1_000 || value.frameDeadlineMs > 300_000 ||
-    !Number.isInteger(value.terminalCleanupDeadlineMs) || value.terminalCleanupDeadlineMs < 1 || value.terminalCleanupDeadlineMs > 300_000
+    !Number.isInteger(value.helloDeadlineMs) || value.helloDeadlineMs < 1 || value.helloDeadlineMs > 2_147_483_647 ||
+    !Number.isInteger(value.frameDeadlineMs) || value.frameDeadlineMs < 1 || value.frameDeadlineMs > 2_147_483_647 ||
+    !Number.isInteger(value.terminalCleanupDeadlineMs) || value.terminalCleanupDeadlineMs < 1 || value.terminalCleanupDeadlineMs > 2_147_483_647
   ) throw new TypeError("Invalid PWA Runner policy");
   return Object.freeze({
     helloDeadlineMs: value.helloDeadlineMs,

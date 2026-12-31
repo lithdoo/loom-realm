@@ -9,7 +9,7 @@
 
 ## 实现入口
 
-- `apps/pwa/src/window-entry.ts` / `window-product.ts`：current-controller Service Worker gate、installation、fresh Session、Window Renderer lifecycle；
+- `examples/pwa-demo/window-entry.ts` / `window-product.ts`：current-controller Service Worker gate、installation、fresh Session、Window Renderer lifecycle；
 - `apps/pwa/src/session-worker-entry.ts`：Main + SharedStateAuthority、PREPARE、session-scoped PwaPlatform；
 - `apps/pwa/src/worker-runner-entry.ts`：generation probe、Runtime Control、Shared State、Data、same-origin Content、business module import；
 - `apps/pwa/src/service-worker.ts`：runtime-info、Content API、private executable route；

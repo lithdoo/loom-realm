@@ -1,24 +1,20 @@
 # PWA 产品组合
 
-> Current product entry. 实现位于 `apps/pwa`；逻辑/物理边界见本模块 DESIGN 与正式 PWA Profile，qualification 遵循 [`30-development/qualification`](../../30-development/qualification.md)。
+生产入口位于 `apps/pwa`。产品负责外壳、交互、发布策略与内容预算。框架负责把每个文档绑定到对应发行版，核验安装并维护 Worker、缓存和 Session 生命周期。
 
-PWA v1 为 **Implementation Frozen / Implemented**。Browser Window 只承载 Renderer / Viewport / Web Presentation；Main + SharedStateAuthority + SessionEventHub 共置独立 Session Worker；Subsystem Runtime 位于独立 Dedicated Worker；Service Worker 只承载 Content/private executable/runtime-info physical boundary。物理设备采集属于 game-owned presentation components，不属于 Framework Renderer。
+| 入口 | 职责 |
+| --- | --- |
+| `bundle-window-entry.ts`、`window-product.ts` | 启动状态和操作、安装、Renderer、Viewport 与表现脚本 |
+| `bundle-service-worker-entry.ts`、`service-worker.ts` | 受控导航、离线外壳、Content、私有可执行模块和运行时握手 |
+| `session-worker-entry.ts` | Main、SharedStateAuthority 与 SessionEventHub |
+| `worker-runner-entry.ts` | 在独立 Dedicated Worker 中运行 Subsystem Runtime |
 
-Session Events 通过既有 Runner provisioning control 只传递 `session-events/install` / `session-events/result` 和 dedicated MessagePort capability；publish、subscribe 与 event delivery 全部走专用 Event port。初始 ACK 先于 business Definition import，fresh replacement 绑定到同一 Runtime-scoped logical client，旧 subscription 不复活且不 replay。
+首次启动、更新进度与业务界面可以分开交付。设备采集和设置面板由游戏选择。演示入口及资格测试入口位于 [examples/pwa-demo](../../../examples/pwa-demo)，单独注册演示组件。
 
-正式边界见 [PWA Launcher / Worker Profile v1](../../15-contracts/pwa-launcher-profile-v1.md) 与 [PWA 产品组合设计](./DESIGN.md)。Current implementation root 是 `apps/pwa`，browser ownership points 为：
+## 使用与验证
 
-```text
-window-entry.ts
-session-worker-entry.ts
-worker-runner-entry.ts
-service-worker.ts
-```
-
-现有 root commands `build:m16/test:m16/build:m17/test:m17/test:pwa` 作为历史命名的 CI interface 保留；它们不再定义 Current 文档阶段。Repository-pinned Playwright Chromium 是 v1 mandatory browser qualification target。任何影响 frozen topology、authority、bootstrap、installation source、Content auth seam 或 browser target 的新 subject 必须按资格规则重新验证。
-
-## 实验性离线交付
-
-[离线冷启动设计与复核](./offline-cold-start.md)（已实现，待审）保留最小化构建和消费方自定义外壳，仅新增 `finalizeOfflineRelease` 一个公开扩展。运行时复用 `installation-launch.json` 识别交付方式，不探测 `generation.json`。决策背景见 [ADR 0040](../../decisions/0040-pwa-offline-cold-start.md)。独立的生产构建冷启动用例已纳入 M17，覆盖边界见[实现核对](./offline-cold-start.md#implementation)。
-
-[Installation V2](./bundle-download.md) 说明当前索引、二进制 Pack、安装库 v3、断点恢复和更新复用。
+- [产品外壳](./product-shell.md)介绍启动钩子、状态订阅、更新与恢复操作、深链和无脚本页面。
+- [离线冷启动](./offline-cold-start.md)说明构建封版、版本绑定、确认、清理以及离线保证的范围。
+- [安装和下载](./bundle-download.md)说明索引、二进制 Pack、存储与断点恢复。
+- [PWA 组合设计](./DESIGN.md)与 [PWA Launcher / Worker Profile](../../15-contracts/pwa-launcher-profile-v1.md)说明物理组合和权限边界。
+- [资格规则](../../30-development/qualification.md)列出构建与验证要求。生产构建的冷启动场景见 [Chromium 测试](../../../apps/pwa/test/offline-cold-start.e2e.test.mjs)。

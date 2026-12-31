@@ -15,14 +15,14 @@ import {
 } from "@loomrealm/shared-state";
 import { HostraLauncherError, launcherError } from "./errors.js";
 import type { HostraLaunchPlan, HostraResolvedRuntime } from "./launch-plan.js";
-import { BOOTSTRAP_ENV_KEY, type RunnerBootstrapV1 } from "./runner/bootstrap.js";
+import type { RunnerBootstrapV1 } from "./runner/bootstrap.js";
 import {
   createHostraRuntimeDataProvisioner,
   type HostraRuntimeDataProvisioner,
 } from "./data-provisioning.js";
 import { CONTENT_ACCESS_ENV_KEY, encodeHostraContentAccess, validateHostraContentAccess, type HostraContentAccess } from "./content-access.js";
 import { createSharedStateWebSocketCarrier } from "./shared-state-websocket-carrier.js";
-import { createWebSocketCarrier } from "./websocket-carrier.js";
+import { createWebSocketCarrier, MAX_WEBSOCKET_FRAME_BYTES } from "./websocket-carrier.js";
 import {
   serveSessionEventCarrier,
   type SessionEventCarrierServer,
@@ -77,7 +77,6 @@ function deferred<T>(): Deferred<T> {
 
 export function buildRunnerEnvironment(
   parent: NodeJS.ProcessEnv,
-  encodedBootstrap: string,
   encodedContentAccess?: string,
   sessionEventsEndpoint?: string,
 ): NodeJS.ProcessEnv {
@@ -96,21 +95,12 @@ export function buildRunnerEnvironment(
       if (value !== undefined) environment[key] = value;
     }
   }
-  environment[BOOTSTRAP_ENV_KEY] = encodedBootstrap;
   if (encodedContentAccess !== undefined) environment[CONTENT_ACCESS_ENV_KEY] = encodedContentAccess;
   if (sessionEventsEndpoint !== undefined) environment[SESSION_EVENTS_ENDPOINT_ENV_KEY] = sessionEventsEndpoint;
   if (typeof process.versions.electron === "string") {
     environment[ELECTRON_RUN_AS_NODE_ENV_KEY] = "1";
   }
   return environment;
-}
-
-function encodeBootstrap(bootstrap: RunnerBootstrapV1): string {
-  const encoded = JSON.stringify(bootstrap);
-  if (Buffer.byteLength(encoded, "utf8") > 16_384) {
-    throw launcherError("LAUNCH_RUNTIME_UNAVAILABLE");
-  }
-  return encoded;
 }
 
 async function listen(server: WebSocketServer): Promise<void> {
@@ -177,6 +167,7 @@ async function launchAttempt(
   let pendingServerFailure = false;
   let convergeServerFailure: (() => void) | null = null;
   const server = new WebSocketServer({
+    maxPayload: MAX_WEBSOCKET_FRAME_BYTES,
     host: "127.0.0.1",
     port: 0,
     path: capabilityPath,
@@ -192,6 +183,7 @@ async function launchAttempt(
   const stateCapability = randomBytes(32).toString("base64url");
   const stateCapabilityPath = `/${stateCapability}`;
   const stateServer = new WebSocketServer({
+    maxPayload: MAX_WEBSOCKET_FRAME_BYTES,
     host: "127.0.0.1",
     port: 0,
     path: stateCapabilityPath,
@@ -199,6 +191,7 @@ async function launchAttempt(
   });
   const eventsCapabilityPath = `/${randomBytes(32).toString("base64url")}`;
   const eventsServer = new WebSocketServer({
+    maxPayload: MAX_WEBSOCKET_FRAME_BYTES,
     host: "127.0.0.1",
     port: 0,
     path: eventsCapabilityPath,
@@ -292,13 +285,13 @@ async function launchAttempt(
   let encodedBootstrap: string;
   let encodedContentAccess: string | undefined;
   try {
-    encodedBootstrap = encodeBootstrap(bootstrap);
+    encodedBootstrap = JSON.stringify(bootstrap);
     encodedContentAccess = contentAccess === undefined ? undefined : encodeHostraContentAccess(contentAccess);
-  } catch (error) {
+  } catch {
     closeServer(server);
     closeServer(stateServer);
     closeServer(eventsServer);
-    throw error;
+    throw launcherError("LAUNCH_RUNTIME_UNAVAILABLE");
   }
 
   server.on("connection", (socket: WebSocket) => {
@@ -400,13 +393,12 @@ async function launchAttempt(
       cwd: plan.canonicalInstallationRoot,
       env: buildRunnerEnvironment(
         process.env,
-        encodedBootstrap,
         encodedContentAccess,
         sessionEventsEndpoint,
       ),
       stdio: onRuntimeDataProvisioner === undefined
-        ? "ignore"
-        : ["ignore", "ignore", "ignore", "ipc"],
+        ? ["pipe", "ignore", "ignore"]
+        : ["pipe", "ignore", "ignore", "ipc"],
     });
   } catch (error) {
     signal.removeEventListener("abort", abandon);
@@ -419,10 +411,35 @@ async function launchAttempt(
     throw launcherError("PROCESS_SPAWN_FAILED");
   }
 
+  // Bootstrap can include product-defined keys longer than an OS environment entry.
+  const bootstrapFailed = () => {
+    if (exited || attempt.ownership === "abandoned") return;
+    forceTerminate();
+    establishment.reject(launcherError("PROCESS_EXITED_DURING_BOOTSTRAP"));
+  };
+  child.stdin?.once("error", bootstrapFailed);
   child.once("spawn", () => {
     spawned = true;
-    if (attempt.ownership === "abandoned") forceTerminate();
-    establishment.resolve("spawned");
+    if (attempt.ownership === "abandoned") {
+      child.stdin?.destroy();
+      forceTerminate();
+      return;
+    }
+    const pipe = child.stdin;
+    if (!pipe) return bootstrapFailed();
+    // A spawn event alone does not establish a successful bootstrap write.
+    // Keep the launch abortable while a large pipe write is backpressured.
+    // On Windows 'finish' can wait for the peer to drain the pipe. Wait
+    // for the write callback only, then queue EOF without waiting on it.
+    try {
+      pipe.write(encodedBootstrap, (error) => {
+        if (error) return bootstrapFailed();
+        pipe.end();
+        establishment.resolve("spawned");
+      });
+    }
+    catch { bootstrapFailed(); }
+    finally { encodedBootstrap = ""; }
   });
   child.once("error", (error) => {
     if (!spawned) {
@@ -458,6 +475,7 @@ async function launchAttempt(
     closeServer(eventsServer);
     closeSharedStateCarrier();
     closeSessionEventCarrier();
+    if (spawned && !exited) await terminated.promise;
     throw error;
   }
   if (attempt.ownership === "abandoned") {

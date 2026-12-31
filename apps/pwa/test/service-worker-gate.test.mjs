@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { serviceWorkerGate } from "../dist/types/service-worker-gate.js";
 
 function storageFixture(initial = {}) {
@@ -65,7 +66,7 @@ test("first installation waits until eligible and requests exactly one normal re
     reload() { throw reloaded; },
   });
   installing.setState("installed");
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await setImmediate();
   assert.equal(storage.values.size, 0);
   installing.setState("activated");
   await assert.rejects(gate, (cause) => cause === reloaded);
@@ -110,13 +111,14 @@ test("the next eligible document can accept the newly controlling generation", a
 });
 
 test("controller changes during the handshake cannot switch the pinned generation", async () => {
-  let reply;
   const oldController = worker("ignored");
-  oldController.postMessage = (message, transfer) => { oldController.messages.push(message); reply = transfer[0]; };
+  const handshake = new Promise((resolve) => {
+    oldController.postMessage = (message, transfer) => { oldController.messages.push(message); resolve(transfer[0]); };
+  });
   const newController = worker("new-generation");
   const fixture = container(oldController, { installing: null, waiting: newController, active: oldController });
   const gate = serviceWorkerGate({ serviceWorkers: fixture.serviceWorkers, storage: storageFixture().storage });
-  while (reply === undefined) await new Promise((resolve) => setTimeout(resolve, 0));
+  const reply = await handshake;
   fixture.serviceWorkers.controller = newController;
   reply.postMessage(Object.freeze({ protocolVersion: 1, buildId: "loomrealm-pwa-v1", generation: "old-generation" }));
   const result = await gate;

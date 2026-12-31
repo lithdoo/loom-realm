@@ -32,4 +32,4 @@ Renderer 拥有 **readonly/current presentation replica**、Viewport publication
 
 Normative references：[Renderer Control v2](../../15-contracts/main-renderer-control-v2.md) · [Renderer Data Profile v3](../../15-contracts/renderer-data-profile-v3.md) · [Viewport State](../../15-contracts/viewport-state-v1.md) · [Render Update](../../15-contracts/render-update-v1.md) · [Frame-targeted Presentation Event](../../15-contracts/frame-targeted-presentation-event-v1.md) · [Web Presentation Config](../../15-contracts/web-presentation-config-v1.md) · [Web Presentation API v3](../../15-contracts/web-presentation-api-v3.md)。
 
-验证由 Renderer/Data workspace tests、render/presentation qualification suites 与 Chromium coverage 承担。`test:m11` / `test:m13` 是历史兼容 aliases；exact-subject PASS 不能自动迁移到新的 executable/qualification-input subject。
+在仓库根目录运行 `npm run test:scope -- core presentation`，覆盖 Renderer、Data 等工作区和表现相关验证。运行时或测试输入变化后，按[资格规则](../../30-development/qualification.md)核对既有证据。

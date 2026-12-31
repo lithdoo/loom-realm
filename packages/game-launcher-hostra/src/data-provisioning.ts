@@ -60,7 +60,7 @@ function deferred(): Deferred {
 }
 
 function validCandidateId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 256;
+  return typeof value === "string" && value.length > 0;
 }
 
 function validDataEndpoint(value: unknown): value is string {

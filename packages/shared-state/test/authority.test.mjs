@@ -1,5 +1,7 @@
 import test from "node:test";
+import { setTimeout as nextTimer } from "node:timers/promises";
 import assert from "node:assert/strict";
+import { eventLog } from "../fixtures/event-log.mjs";
 import {
   SharedStateError,
   createSharedStateAuthority,
@@ -13,7 +15,28 @@ const put = (target, version, value, extra = []) => ({
   writes: [{ type: "put", key: target, value }],
 });
 const fails = (code) => (error) => error instanceof SharedStateError && error.code === code;
-const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("scan pages stay on one revision while a large transaction commits", async () => {
+  const keys = Array.from({ length: 513 }, (_, i) => key("pages", String(i).padStart(3, "0")));
+  const authority = createSharedStateAuthority(prepareSharedStateDefinition(
+    keys.map((entry) => ({ ...entry, value: 0 })),
+  ));
+  const before = authority.scan();
+  const listed = authority.list();
+  const writes = keys.map((key) => ({ type: "put", key, value: 1 }));
+  const conditions = keys.map((key) => ({ key, version: 0 }));
+  const committed = await authority.commit({ conditions, writes });
+  assert.equal(committed.revision, 1);
+  assert.equal(committed.records.length, keys.length);
+  assert.equal((await before).revision, 0);
+  assert.ok((await before).records.every((record) => record.value === 0));
+  assert.ok((await listed).records.every((record) => record.version === 0));
+  const stale = keys.map((key, i) => ({ key, version: i === 512 ? 0 : 1 }));
+  await assert.rejects(authority.commit({ conditions: stale, writes }), fails("CONFLICT"));
+  const after = await authority.read(keys);
+  assert.equal(after.revision, 1);
+  assert.ok(after.records.every((record) => record.version === 1 && record.value === 1));
+});
 
 test("observation, materialization, initial values, and canonical arrays", async () => {
   const declared = key("z", "declared");
@@ -70,7 +93,7 @@ test("safe-integer exhaustion is known no-commit and authority stays readable", 
   });
 });
 
-test("materialized Record exhaustion rejects only new identities with zero write", async () => {
+test("materialization above the former ceiling preserves revisions", async () => {
   const initial = Array.from({ length: 4096 }, (_, index) => ({ namespace: "capacity", key: `i${index}`, value: null }));
   const authority = createSharedStateAuthority(prepareSharedStateDefinition(initial));
   for (let batch = 0; batch < 96; batch += 1) {
@@ -82,9 +105,9 @@ test("materialized Record exhaustion rejects only new identities with zero write
   }
   assert.equal((await authority.list()).records.length, 16384);
   const revision = authority.revision;
-  await assert.rejects(authority.commit(put(key("capacity", "overflow"), 0, 1)), fails("LIMIT_EXCEEDED"));
-  assert.equal(authority.revision, revision);
-  assert.equal((await authority.list()).records.length, 16384);
+  await authority.commit(put(key("capacity", "overflow"), 0, 1));
+  assert.equal(authority.revision, revision + 1);
+  assert.equal((await authority.list()).records.length, 16385);
   const existing = key("capacity", "i0");
   await authority.commit(put(existing, 0, 1));
   assert.equal((await authority.read([existing])).records[0].version, 1);
@@ -94,25 +117,25 @@ test("subscriptions deliver baseline first, aggregate commits, permit reentrancy
   const a = key("n", "a");
   const b = key("n", "b");
   const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
-  const events = [];
+  const { events, record, waitFor } = eventLog();
   const subscription = await authority.subscribe([b, a], async (event) => {
-    events.push(event);
+    record(event);
     if (event.type === "baseline") await authority.read([a]);
     if (event.type === "change") throw new Error("contained");
   });
-  await tick();
+  await waitFor(() => events.length === 1, "initial baseline");
   await authority.commit({
     conditions: [{ key: a, version: 0 }, { key: b, version: 0 }],
     writes: [{ type: "put", key: b, value: 2 }, { type: "put", key: a, value: 1 }],
   });
-  await tick();
+  await waitFor(() => events.length === 2, "aggregate change");
   assert.deepEqual(events.map((event) => event.type), ["baseline", "change"]);
   assert.deepEqual(events[0].snapshot.records.map((record) => record.key), [a, b]);
   assert.deepEqual(events[1].records.map((record) => record.key), [a, b]);
   subscription.close();
   subscription.close();
   await authority.commit(put(a, 1, 3));
-  await tick();
+  await nextTimer(0);
   assert.equal(events.length, 2);
 });
 
@@ -121,18 +144,17 @@ test("slow consumer overflow is terminal and never silently drops while continui
   const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const events = [];
+  const { events, record, waitFor } = eventLog();
   await authority.subscribe([target], async (event) => {
-    events.push(event);
+    record(event);
     if (event.type === "baseline") await gate;
   });
-  await tick();
+  await waitFor(() => events.length === 1, "slow consumer baseline");
   for (let version = 0; version < 65; version += 1) {
     await authority.commit(put(target, version, version));
   }
   release();
-  await tick();
-  await tick();
+  await waitFor(() => events.at(-1)?.type === "terminal", "overflow notification");
   assert.equal(events[0].type, "baseline");
   assert.equal(events.at(-1).type, "terminal");
   assert.equal(events.at(-1).reason, "overflow");
@@ -141,27 +163,27 @@ test("slow consumer overflow is terminal and never silently drops while continui
 
 test("live fatal self-terminals before reporting and terminalizes subscriptions", async () => {
   const target = key("n", "k");
-  let observedTerminal = false;
+  const { events, record, waitFor } = eventLog();
   let reportedWhileTerminal = false;
   let authority;
   authority = createSharedStateAuthority(prepareSharedStateDefinition([]), {
     onFatal() { reportedWhileTerminal = authority.terminal; },
   });
-  await authority.subscribe([target], (event) => { if (event.type === "terminal") observedTerminal = true; });
+  await authority.subscribe([target], record);
   authority.reportFatal(new Error("invariant"));
   assert.equal(reportedWhileTerminal, true);
   await assert.rejects(authority.read([target]), fails("TERMINAL"));
-  await tick();
-  assert.equal(observedTerminal, true);
+  await waitFor(() => events.at(-1)?.type === "terminal", "fatal termination");
+  assert.equal(events.at(-1).type, "terminal");
 });
 
 test("Session termination terminals existing subscriptions and rejects later admission", async () => {
   const target = key("n", "k");
   const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
-  const events = [];
-  await authority.subscribe([target], (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  await authority.subscribe([target], record);
   authority.terminate();
-  await tick();
+  await waitFor(() => events.at(-1)?.type === "terminal", "authority termination");
   assert.deepEqual(events.map((event) => event.type), ["baseline", "terminal"]);
   assert.equal(events[1].reason, "authority-terminal");
   await assert.rejects(authority.read([target]), fails("TERMINAL"));
@@ -172,16 +194,16 @@ test("close racing queued delivery permits no callback after close returns", asy
   const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const events = [];
+  const { events, record, waitFor } = eventLog();
   const subscription = await authority.subscribe([target], async (event) => {
-    events.push(event.type);
+    record(event.type);
     if (event.type === "baseline") await gate;
   });
-  await tick();
+  await waitFor(() => events.length === 1, "close-race baseline");
   await authority.commit(put(target, 0, 1));
   subscription.close();
   release();
-  await tick();
+  await nextTimer(0);
   assert.deepEqual(events, ["baseline"]);
 });
 

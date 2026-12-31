@@ -1,3 +1,4 @@
+import { eventLog } from "../fixtures/event-log.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createMemoryCarrierPair } from "@loomrealm/foundation/testing";
@@ -9,22 +10,120 @@ import {
   prepareSharedStateDefinition,
   serveSharedStateCarrier,
 } from "../dist/index.js";
-import {
-  receiveSharedStateMessages,
-  sendSharedStateMessage,
-} from "../dist/framing.js";
+import { createFramedCarrier } from "@loomrealm/wire";
+
+const peers = new WeakMap();
+function framed(raw) {
+  if (!peers.has(raw)) peers.set(raw, createFramedCarrier(raw));
+  return peers.get(raw);
+}
+const receiveSharedStateMessages = (raw) => framed(raw).messages();
+const sendSharedStateMessage = (raw, text) => framed(raw).send(text);
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const fails = (code) => (error) => error instanceof SharedStateError && error.code === code;
 
-async function waitFor(predicate, label) {
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-  assert.fail(`Timed out waiting for ${label}`);
-}
+test("a confirmed commit survives a close immediately after its final response", async () => {
+  const pair = createMemoryCarrierPair();
+  const binding = createSharedStateCarrierBinding(pair.right);
+  const client = createSharedStateClient(binding);
+  const key = { namespace: "confirmed", key: "item" };
+  const commit = client.commit({
+    conditions: [{ key, version: 0 }],
+    writes: [{ type: "put", key, value: "confirmed" }],
+  });
+  const request = JSON.parse((await pair.left.messages()[Symbol.asyncIterator]().next()).value);
+  const result = { revision: 1, records: [{ key, version: 1 }] };
+  await pair.left.send(JSON.stringify({
+    protocol: "loomrealm.shared-state/1", type: "response", id: request.id, ok: true, result,
+  }));
+  await pair.left.close();
+  assert.deepEqual(await commit, result);
+  await binding.terminal;
+});
+
+test("a burst of reads drains by response without overrunning the receiver", async (t) => {
+  const pair = createMemoryCarrierPair();
+  const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
+  const server = serveSharedStateCarrier(authority, pair.left);
+  t.after(() => server.close());
+  const binding = createSharedStateCarrierBinding(pair.right);
+  const outputs = await Promise.all(Array.from({ length: 1025 }, (_, index) =>
+    binding.read([{ namespace: "burst", key: String(index) }])));
+  assert.ok(outputs.every(({ records }, i) => records[0].key.key === String(i)));
+});
+
+test("queued reads can be aborted and terminal releases both queued and active calls", async () => {
+  const pair = createMemoryCarrierPair();
+  const binding = createSharedStateCarrierBinding(pair.right);
+  const pending = Array.from({ length: 32 }, (_, i) =>
+    binding.read([{ namespace: "held", key: String(i) }]));
+  const controller = new AbortController();
+  const canceled = binding.read([{ namespace: "held", key: "aborted" }], { signal: controller.signal });
+  controller.abort(new Error("no longer needed"));
+  await assert.rejects(withTimeout(canceled, "queued abort"), (error) => error === controller.signal.reason);
+  const settled = Promise.allSettled(pending);
+  await pair.left.close();
+  assert.ok((await withTimeout(settled, "binding close")).every((entry) => entry.status === "rejected"));
+});
+
+test("closing more than 1024 subscriptions leaves the binding and another subscription live", async (t) => {
+  const target = { namespace: "retire", key: "current" };
+  const pair = createMemoryCarrierPair();
+  const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
+  let closed = 0;
+  let retireAll;
+  const retired = new Promise((resolve) => { retireAll = resolve; });
+  const server = serveSharedStateCarrier({
+    async subscribe(keys, listener) {
+      const handle = await authority.subscribe(keys, listener);
+      return { close() { handle.close(); if (++closed === others.length) retireAll(); } };
+    },
+    read: (keys) => authority.read(keys),
+  }, pair.left);
+  t.after(() => server.close());
+  const binding = createSharedStateCarrierBinding(pair.right);
+  const { events: seen, record, waitFor } = eventLog();
+  await binding.subscribe([target], (event) => record(event.type));
+  const others = [];
+  for (let i = 0; i < 1025; i++) others.push(await binding.subscribe([target], () => {}));
+  for (const subscription of others) subscription.close();
+  assert.equal((await binding.read([target])).revision, 0);
+  await withTimeout(retired, "bulk retirement", 10_000);
+  assert.equal(closed, others.length);
+  await authority.commit({
+    conditions: [{ key: target, version: 0 }],
+    writes: [{ type: "put", key: target, value: true }],
+  });
+  await waitFor(() => seen.length >= 2, "healthy subscription");
+  assert.deepEqual(seen, ["baseline", "change"]);
+});
+
+test("an idle remote subscription admits one large atomic change and a deep value", async (t) => {
+  const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
+  const pair = createMemoryCarrierPair();
+  const server = serveSharedStateCarrier(authority, pair.left);
+  t.after(() => server.close());
+  const client = createSharedStateClient(createSharedStateCarrierBinding(pair.right));
+  const keys = Array.from({ length: 257 }, (_, i) => ({ namespace: "batch", key: String(i) }));
+  let value = "界".repeat(3 * 1024 * 1024);
+  for (let i = 0; i < 8000; i++) value = [value];
+  const { events, record, waitFor } = eventLog();
+  const subscription = await client.subscribe(keys, record);
+  const result = await client.commit({
+    conditions: keys.map((key) => ({ key, version: 0 })),
+    writes: keys.map((key, index) => ({ type: "put", key, value: index === 0 ? value : true })),
+  });
+  await waitFor(() => events.length === 2, "one large change");
+  assert.deepEqual(events.map((event) => event.type), ["baseline", "change"]);
+  assert.equal(events[1].revision, result.revision);
+  assert.equal(events[1].records.length, keys.length);
+  let leaf = events[1].records[0].value;
+  for (let i = 0; i < 8000; i++) leaf = leaf[0];
+  assert.equal(leaf.length, 3 * 1024 * 1024);
+  subscription.close();
+});
+
 
 function createGatedCarrier(carrier) {
   let blocked = false;
@@ -111,13 +210,13 @@ function indexRecord(key, version = 1) {
   return { key, version };
 }
 
-async function withTimeout(promise, label) {
+async function withTimeout(promise, label, deadline = 2_000) {
   let timer;
   try {
     return await Promise.race([
       promise,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 2_000);
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), deadline);
       }),
     ]);
   } finally {
@@ -135,8 +234,8 @@ test("carrier realization preserves observation, commit, subscription, and clean
   const binding = createSharedStateCarrierBinding(pair.right);
   const client = createSharedStateClient(binding);
   assert.equal((await client.readInitial([target])).records[0].value, 0);
-  const events = [];
-  await client.subscribe([target], (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  await client.subscribe([target], record);
   const committed = await client.commit({
     conditions: [{ key: target, version: 0 }],
     writes: [{ type: "put", key: target, value: { value: 1 } }],
@@ -175,8 +274,8 @@ test("slow physical delivery keeps the exact 64-event boundary and terminals the
     const gated = createGatedCarrier(pair.left);
     const server = serveSharedStateCarrier(authority, gated.carrier);
     const client = createSharedStateClient(createSharedStateCarrierBinding(pair.right));
-    const events = [];
-    await client.subscribe([target], (event) => events.push(event));
+    const { events, record, waitFor } = eventLog();
+    await client.subscribe([target], record);
     await waitFor(() => events[0]?.type === "baseline", "baseline");
     gated.block();
     for (let version = 0; version < count; version += 1) {
@@ -211,9 +310,9 @@ test("slow remote listener uses the same bounded delivery semantics without Prom
     const client = createSharedStateClient(createSharedStateCarrierBinding(pair.right));
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
-    const events = [];
+    const { events, record, waitFor } = eventLog();
     await client.subscribe([target], async (event) => {
-      events.push(event);
+      record(event);
       if (event.type === "baseline") await gate;
     });
     await waitFor(() => events[0]?.type === "baseline", "slow-listener baseline");
@@ -250,8 +349,8 @@ test("slow physical delivery enforces the exact 8 MiB logical payload boundary",
     const gated = createGatedCarrier(pair.left);
     const server = serveSharedStateCarrier(authority, gated.carrier);
     const client = createSharedStateClient(createSharedStateCarrierBinding(pair.right));
-    const events = [];
-    await client.subscribe([target], (event) => events.push(event));
+    const { events, record, waitFor } = eventLog();
+    await client.subscribe([target], record);
     await waitFor(() => events[0]?.type === "baseline", "payload baseline");
     gated.block();
     for (let version = 0; version < 31; version += 1) {
@@ -297,7 +396,7 @@ test("large consecutive subscription events are framed without chunk or revision
       concurrentSends += 1;
       maximumConcurrentSends = Math.max(maximumConcurrentSends, concurrentSends);
       try {
-        await new Promise((resolve) => setTimeout(resolve, 1));
+        await tick();
         await pair.left.send(message);
       } finally {
         concurrentSends -= 1;
@@ -309,8 +408,8 @@ test("large consecutive subscription events are framed without chunk or revision
   });
   const server = serveSharedStateCarrier(authority, delayed);
   const client = createSharedStateClient(createSharedStateCarrierBinding(pair.right));
-  const events = [];
-  await client.subscribe(keys, (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  await client.subscribe(keys, record);
   await waitFor(() => events[0]?.type === "baseline", "large baseline");
   const valueA = `a${"x".repeat(256 * 1024 - 3)}`;
   const valueB = `b${"y".repeat(256 * 1024 - 3)}`;
@@ -406,15 +505,8 @@ test("invalid response bodies are binding corruption rather than request-local f
   await binding.terminal;
 });
 
-test("framing rejects interleaved, oversized-count, and truncated physical streams", async () => {
-  const frame = (stream, index, total, chunk = "x") => JSON.stringify({
-    protocol: "loomrealm.shared-state.frame/1",
-    type: "chunk",
-    stream,
-    index,
-    total,
-    chunk,
-  });
+test("framing rejects interleaving, invalid indexes and truncated streams", async () => {
+  const frame = (id, index, last) => "\x1eLR1:" + JSON.stringify([id, index, last, "x"]);
   const carrierFor = (units) => ({
     async send() {},
     async *messages() { yield* units; },
@@ -423,18 +515,18 @@ test("framing rejects interleaved, oversized-count, and truncated physical strea
   });
   await assert.rejects(async () => {
     for await (const _ of receiveSharedStateMessages(carrierFor([
-      frame(1, 0, 2),
-      frame(2, 0, 2),
+      frame(1, 0, false),
+      frame(2, 0, false),
     ]))) void _;
   }, /Out-of-order/u);
   await assert.rejects(async () => {
     for await (const _ of receiveSharedStateMessages(carrierFor([
-      frame(1, 0, 50_000),
+      frame(1, 0.5, false),
     ]))) void _;
   }, /frame/u);
   await assert.rejects(async () => {
     for await (const _ of receiveSharedStateMessages(carrierFor([
-      frame(1, 0, 2),
+      frame(1, 0, false),
     ]))) void _;
   }, /Truncated/u);
 });
@@ -449,8 +541,8 @@ test("local close suppresses an already-accepted change without corrupting the b
   const server = serveSharedStateCarrier(authority, gated.carrier);
   const binding = createSharedStateCarrierBinding(pair.right);
   const client = createSharedStateClient(binding);
-  const events = [];
-  const subscription = await client.subscribe([target], (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  const subscription = await client.subscribe([target], record);
   await waitFor(() => events[0]?.type === "baseline", "close-race baseline");
 
   gated.block();
@@ -664,8 +756,8 @@ test("subscription changes must be a non-empty subset of subscribed identities",
     const pair = createMemoryCarrierPair();
     const binding = createSharedStateCarrierBinding(pair.right);
     const peer = receiveSharedStateMessages(pair.left)[Symbol.asyncIterator]();
-    const events = [];
-    const pendingSubscription = binding.subscribe([a, b], (event) => events.push(event));
+    const { events, record, waitFor } = eventLog();
+    const pendingSubscription = binding.subscribe([a, b], record);
     const request = await nextRequest(peer);
     await sendResponse(pair.left, request.id, {
       ok: true,
@@ -692,8 +784,8 @@ test("a subscription protocol terminal retires its identity and forbids later ev
   const pair = createMemoryCarrierPair();
   const binding = createSharedStateCarrierBinding(pair.right);
   const peer = receiveSharedStateMessages(pair.left)[Symbol.asyncIterator]();
-  const events = [];
-  const pendingSubscription = binding.subscribe([target], (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  const pendingSubscription = binding.subscribe([target], record);
   const request = await nextRequest(peer);
   await sendResponse(pair.left, request.id, {
     ok: true,
@@ -721,8 +813,8 @@ test("unsubscribe ACK retires one tombstone after valid in-flight events", async
   const pair = createMemoryCarrierPair();
   const binding = createSharedStateCarrierBinding(pair.right);
   const peer = receiveSharedStateMessages(pair.left)[Symbol.asyncIterator]();
-  const events = [];
-  const pendingSubscription = binding.subscribe([target], (event) => events.push(event));
+  const { events, record, waitFor } = eventLog();
+  const pendingSubscription = binding.subscribe([target], record);
   const subscribeRequest = await nextRequest(peer);
   await sendResponse(pair.left, subscribeRequest.id, {
     ok: true,

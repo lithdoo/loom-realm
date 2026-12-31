@@ -33,6 +33,6 @@ Hostra JSON-RPC 仅用于 bounded host control（例如 window open/close/event�
 
 ## Validation
 
-Current CI/release interfaces are `node scripts/ci/run-capability.mjs desktop` and `desktop-full`。退役的 M15 command names 只作为历史 evidence 保留，不应在当前操作手册中调用。冻结 Hostra baseline 与 historical exact-subject evidence 仍可从 legacy M15 ledger 追溯；新的 behavior/input subject 是否需要重测由[qualification 规则](../../30-development/qualification.md)决定。
+在仓库根目录运行 `npm run test:scope -- desktop hostra`。日常 CI 与完整资格工作流共用 `node scripts/ci/run-capability.mjs desktop`。固定的 Hostra 基线与历史测试结果可在原始记录中追溯。新版本是否需要重测由[资格规则](../../30-development/qualification.md)决定。
 
 实现细节：[Hostra composition](./hostra-composition.md)；跨角色逻辑 API：[契约索引](../../15-contracts/README.md)。

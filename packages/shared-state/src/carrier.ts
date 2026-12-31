@@ -1,7 +1,6 @@
 import type { MessageCarrier } from "@loomrealm/foundation";
-import type { JsonValue } from "@loomrealm/wire";
+import { createFramedJsonChannel, type JsonValue } from "@loomrealm/wire";
 import { SharedStateError, isSharedStateFailure, sharedStateError } from "./failure.js";
-import { receiveSharedStateMessages, sendSharedStateMessage } from "./framing.js";
 import {
   SharedStateSubscriptionDelivery,
   type SubscriptionDeactivation,
@@ -19,10 +18,8 @@ import type {
   SharedStateTransaction,
 } from "./model.js";
 import {
-  SHARED_STATE_LIMITS,
   compareSharedStateKeys,
   identityToken,
-  snapshotJsonValue,
   validateKeyList,
   validateNamespace,
   validateAndSnapshotValue,
@@ -56,28 +53,14 @@ interface SubscriptionCorrelation {
   lastRevision: number;
 }
 
-const MAX_PENDING_REQUESTS = 1024;
+// Keep progress coupled to valid replies, not the speed of a local send.
+// The backlog retains request snapshots if the peer stops responding.
+const IN_FLIGHT_WINDOW = 8;
+const MAX_WAITING_REQUESTS = 1024;
 
 interface CarrierRequestOperation<T> {
   readonly dispatched: Promise<void>;
   readonly result: Promise<T>;
-}
-
-function parseMessage(text: string): Record<string, unknown> {
-  if (typeof text !== "string") {
-    throw new TypeError("Invalid Shared State carrier message");
-  }
-  const value = JSON.parse(text) as unknown;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("Invalid Shared State carrier message");
-  }
-  return value as Record<string, unknown>;
-}
-
-function encode(value: unknown): string {
-  const text = JSON.stringify(value);
-  if (text === undefined) throw new TypeError("Invalid Shared State carrier message");
-  return text;
 }
 
 function decodeFailure(value: unknown): SharedStateError {
@@ -296,10 +279,22 @@ function decodeEvent(value: unknown): SharedStateSubscriptionEvent {
 export function createSharedStateCarrierBinding(
   carrier: MessageCarrier,
 ): SharedStatePhysicalBinding {
+  const channel = createFramedJsonChannel(carrier);
+  const send = (value: unknown) => channel.send(value as JsonValue);
   let nextId = 1;
   let closed = false;
   const pending = new Map<number, PendingRequestCorrelation>();
   const subscriptions = new Map<number, SubscriptionCorrelation>();
+  const retirements = new Set<SubscriptionCorrelation>();
+  let retiring = false;
+  const waiting = new Map<number, { start(): void; reject(cause: unknown): void }>();
+  const pump = () => {
+    for (const [id, entry] of waiting) {
+      if (pending.size - waiting.size >= IN_FLIGHT_WINDOW) break;
+      waiting.delete(id);
+      entry.start();
+    }
+  };
   let settleTerminal!: () => void;
   const terminal = new Promise<void>((resolve) => { settleTerminal = resolve; });
 
@@ -311,7 +306,10 @@ export function createSharedStateCarrierBinding(
       request.disposeAbort?.();
       if (request.state === "active") request.reject(cause);
     }
+    for (const request of waiting.values()) request.reject(cause);
+    waiting.clear();
     pending.clear();
+    retirements.clear();
     for (const subscription of subscriptions.values()) {
       if (subscription.state === "active") {
         subscription.delivery.enqueue(Object.freeze({
@@ -343,11 +341,13 @@ export function createSharedStateCarrierBinding(
     if (signal?.aborted) {
       return rejectBeforeDispatch(signal.reason);
     }
-    if (pending.size >= MAX_PENDING_REQUESTS || nextId === Number.MAX_SAFE_INTEGER) {
+    // Retirement uses one reserved entry and obeys the same request-ID FIFO.
+    const saturated = method !== "unsubscribe" && waiting.size >= MAX_WAITING_REQUESTS;
+    if (saturated || nextId === Number.MAX_SAFE_INTEGER) {
       return rejectBeforeDispatch(unavailableCarrier());
     }
     const id = nextId++;
-    const text = encode({ protocol: PROTOCOL, type: "request", id, method, params });
+    const message = { protocol: PROTOCOL, type: "request", id, method, params };
     let resolve!: (value: T) => void;
     let reject!: (error: unknown) => void;
     const result = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
@@ -362,22 +362,32 @@ export function createSharedStateCarrierBinding(
       reject,
     };
     pending.set(id, correlation as PendingRequestCorrelation);
-    const dispatched = sendSharedStateMessage(carrier, text).catch((error) => {
-      const current = pending.get(id);
-      if (current !== undefined) {
-        pending.delete(id);
-        current.disposeAbort?.();
-        if (current.state === "active") current.reject(error);
-      }
-      failClosed(error);
-      void carrier.close().catch(() => undefined);
-      throw error;
+    const dispatched = new Promise<void>((accept, deny) => {
+      waiting.set(id, {
+        start() {
+          void send(message).then(accept, (error) => {
+            deny(error);
+            failClosed(error);
+            void carrier.close().catch(() => undefined);
+          });
+        },
+        reject: deny,
+      });
     });
+    pump();
     if (signal !== undefined) {
       const onAbort = () => {
         const current = pending.get(id);
         if (current === undefined || current.state !== "active") return;
-        current.state = "locally-ignored";
+        const queued = waiting.get(id);
+        if (queued) {
+          waiting.delete(id);
+          pending.delete(id);
+          queued.reject(signal.reason);
+        } else {
+          // Already dispatched. A late response must still retire its ID.
+          current.state = "locally-ignored";
+        }
         current.reject(signal.reason);
       };
       signal.addEventListener("abort", onAbort, { once: true });
@@ -388,16 +398,31 @@ export function createSharedStateCarrierBinding(
 
   const retireSubscription = (subscription: SubscriptionCorrelation): void => {
     if (subscription.state === "retired") return;
+    retirements.delete(subscription);
     if (subscriptions.get(subscription.id) === subscription) {
       subscriptions.delete(subscription.id);
     }
     subscription.state = "retired";
   };
 
-  const terminalizeForInternalRequest = (error: unknown): void => {
-    if (closed) return;
-    failClosed(error);
-    void carrier.close().catch(() => undefined);
+  const drainRetirements = async () => {
+    if (retiring) return;
+    retiring = true;
+    try {
+      for (const subscription of retirements) {
+        retirements.delete(subscription);
+        const operation = request("unsubscribe", { subscriptionId: subscription.id }, (value) => {
+          exactObject(value, []);
+        });
+        await Promise.all([operation.dispatched, operation.result]);
+        retireSubscription(subscription);
+      }
+    } catch (error) {
+      failClosed(error);
+      void carrier.close().catch(() => undefined);
+    } finally {
+      retiring = false;
+    }
   };
 
   const beginSubscriptionClose = (
@@ -407,18 +432,8 @@ export function createSharedStateCarrierBinding(
     if (subscription.state !== "active") return;
     subscription.state = "closing";
     if (closed || (reason !== "closed" && reason !== "overflow")) return;
-    const operation = request(
-      "unsubscribe",
-      { subscriptionId: subscription.id },
-      (value) => {
-        exactObject(value, []);
-      },
-    );
-    void operation.dispatched.catch(terminalizeForInternalRequest);
-    void operation.result.then(
-      () => retireSubscription(subscription),
-      terminalizeForInternalRequest,
-    );
+    retirements.add(subscription);
+    void drainRetirements();
   };
 
   const handleSubscriptionEvent = (
@@ -455,10 +470,12 @@ export function createSharedStateCarrierBinding(
     if (deliver) subscription.delivery.enqueue(event);
   };
 
+  // Consume the final accepted response before ending outstanding calls.
+  // The framed reader handles physical closure even if raw next() stalls.
   void (async () => {
     try {
-      for await (const text of receiveSharedStateMessages(carrier)) {
-        const message = parseMessage(text);
+      for await (const value of channel.messages()) {
+        const message = object(value);
         if (message.protocol !== PROTOCOL) throw new TypeError("Wrong Shared State protocol");
         if (message.type === "response") {
           if (message.ok === true) {
@@ -470,7 +487,7 @@ export function createSharedStateCarrierBinding(
           }
           const id = safeInteger(message.id, "request id");
           const correlation = pending.get(id);
-          if (correlation === undefined) {
+          if (waiting.has(id) || correlation === undefined) {
             throw new TypeError("Impossible Shared State response correlation");
           }
 
@@ -484,6 +501,7 @@ export function createSharedStateCarrierBinding(
               }
             : { ok: false as const, error: decodeFailure(message.failure) };
           pending.delete(id);
+          pump();
           correlation.disposeAbort?.();
           if (correlation.state === "active") {
             if (settlement.ok) correlation.resolve(settlement.value);
@@ -503,15 +521,12 @@ export function createSharedStateCarrierBinding(
         }
         throw new TypeError("Invalid Shared State carrier message type");
       }
+      failClosed(new Error("Shared State carrier ended"));
     } catch (error) {
       failClosed(error);
       try { await carrier.close(); } catch {}
     }
   })();
-  void carrier.closed.then(
-    (fact) => failClosed(fact),
-    (cause) => failClosed(cause),
-  );
 
   const readRequest = async <T>(
     method: string,
@@ -531,7 +546,7 @@ export function createSharedStateCarrierBinding(
 
   const binding: SharedStatePhysicalBinding = {
     read(keys, options) {
-      const validated = validateKeyList(keys, SHARED_STATE_LIMITS.readKeys);
+      const validated = validateKeyList(keys);
       return readRequest(
         "read",
         { keys: validated },
@@ -540,7 +555,7 @@ export function createSharedStateCarrierBinding(
       );
     },
     readInitial(keys, options) {
-      const validated = validateKeyList(keys, SHARED_STATE_LIMITS.readKeys);
+      const validated = validateKeyList(keys);
       return readRequest(
         "readInitial",
         { keys: validated },
@@ -580,7 +595,7 @@ export function createSharedStateCarrierBinding(
     },
     async subscribe(keys, listener) {
       if (typeof listener !== "function") throw sharedStateError("INVALID_REQUEST", "Invalid listener");
-      const validated = validateKeyList(keys, SHARED_STATE_LIMITS.subscribeKeys);
+      const validated = validateKeyList(keys);
       const operation = request(
         "subscribe",
         { keys: validated },
@@ -654,7 +669,7 @@ function decodeServerRequest(method: unknown, value: unknown): DecodedServerRequ
         const params = exactObject(value, ["keys"]);
         return Object.freeze({
           method,
-          keys: validateKeyList(params.keys, SHARED_STATE_LIMITS.readKeys),
+          keys: validateKeyList(params.keys),
         });
       }
       case "list":
@@ -679,7 +694,7 @@ function decodeServerRequest(method: unknown, value: unknown): DecodedServerRequ
         const params = exactObject(value, ["keys"]);
         return Object.freeze({
           method,
-          keys: validateKeyList(params.keys, SHARED_STATE_LIMITS.subscribeKeys),
+          keys: validateKeyList(params.keys),
         });
       }
       case "unsubscribe": {
@@ -707,19 +722,21 @@ export function serveSharedStateCarrier(
   authority: SharedStateClient,
   carrier: MessageCarrier,
 ): SharedStateCarrierServer {
+  const channel = createFramedJsonChannel(carrier);
+  const send = (value: unknown) => channel.send(value as JsonValue);
   let nextSubscriptionId = 1;
   let closed = false;
   const subscriptions = new Map<number, SharedStateSubscription>();
   let settle!: () => void;
   const closedPromise = new Promise<void>((resolve) => { settle = resolve; });
   const sendResponse = (id: number, ok: boolean, body: unknown) =>
-    sendSharedStateMessage(carrier, encode({
+    send({
       protocol: PROTOCOL,
       type: "response",
       id,
       ok,
       ...(ok ? { result: body } : { failure: body }),
-    }));
+    });
   const shutdown = () => {
     if (closed) return;
     closed = true;
@@ -729,8 +746,9 @@ export function serveSharedStateCarrier(
   };
   void (async () => {
     try {
-      for await (const text of receiveSharedStateMessages(carrier)) {
-        const message = parseMessage(text);
+      for await (const value of channel.messages()) {
+        if (closed) break;
+        const message = object(value);
         if (
           message.protocol !== PROTOCOL ||
           message.type !== "request" ||
@@ -780,12 +798,12 @@ export function serveSharedStateCarrier(
                 request.keys,
                 (event) => {
                   if (closed) return;
-                  const sent = sendSharedStateMessage(carrier, encode({
+                  const sent = send({
                     protocol: PROTOCOL,
                     type: "event",
                     subscriptionId,
                     event,
-                  }));
+                  });
                   return sent.then(
                     () => {
                       if (event.type === "terminal") subscriptions.delete(subscriptionId);
@@ -797,6 +815,7 @@ export function serveSharedStateCarrier(
                   );
                 },
               );
+              if (closed) { subscription.close(); return; }
               subscriptions.set(subscriptionId, subscription);
               result = Object.freeze({ subscriptionId });
               break;

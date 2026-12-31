@@ -31,11 +31,12 @@ function exactObject(value: unknown, fields: readonly string[], label: string): 
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError(`${label} must be an object`);
   }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
-  const expected = [...fields].sort();
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
-    throw new TypeError(`${label} has an invalid shape`);
+  const record: Record<string, unknown> = {};
+  if (Reflect.ownKeys(value).length !== fields.length) throw new TypeError(`${label} has an invalid shape`);
+  for (const key of fields) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !("value" in descriptor)) throw new TypeError(`${label} has an invalid shape`);
+    record[key] = descriptor.value;
   }
   return record;
 }
@@ -54,8 +55,12 @@ function segment(value: unknown, label: string, hierarchy: boolean): string {
 function refs(value: unknown, label: string): readonly WebPresentationResourceRefV1[] {
   if (!Array.isArray(value)) throw new TypeError(`${label} must be an array`);
   const seen = new Set<string>();
-  return Object.freeze(value.map((candidate, index) => {
-    const record = exactObject(candidate, ["databasePath", "namespace", "key"], `${label}[${index}]`);
+  const prepared: WebPresentationResourceRefV1[] = [];
+  if (Reflect.ownKeys(value).length !== value.length + 1) throw new TypeError(`${label} must be a dense array`);
+  for (let index = 0; index < value.length; index++) {
+    const entry = Object.getOwnPropertyDescriptor(value, index);
+    if (!entry?.enumerable || !("value" in entry)) throw new TypeError(`${label} requires data properties`);
+    const record = exactObject(entry.value, ["databasePath", "namespace", "key"], `${label}[${index}]`);
     if (typeof record.databasePath !== "string") throw new TypeError(`Invalid ${label} databasePath`);
     let databasePath: string;
     try { databasePath = canonicalDatabasePath(record.databasePath); }
@@ -65,8 +70,9 @@ function refs(value: unknown, label: string): readonly WebPresentationResourceRe
     const identity = JSON.stringify([databasePath, namespace, key]);
     if (seen.has(identity)) throw new TypeError(`Duplicate ${label} resource`);
     seen.add(identity);
-    return Object.freeze({ databasePath, namespace, key });
-  }));
+    prepared.push(Object.freeze({ databasePath, namespace, key }));
+  }
+  return Object.freeze(prepared);
 }
 
 export function validateWebPresentationConfigV1(candidate: unknown): WebPresentationConfigV1 {
@@ -98,9 +104,9 @@ export async function prepareWebPresentationV1(
   const config = validateWebPresentationConfigV1(candidate);
   if (typeof resolve !== "function") throw new TypeError("Invalid bootstrap resource resolver");
   const prepare = async (
-    list: readonly WebPresentationResourceRefV1[],
+    ref: WebPresentationResourceRefV1,
     expectedMime: "text/javascript" | "text/css",
-  ): Promise<readonly PreparedBootstrapResource[]> => Object.freeze(await Promise.all(list.map(async (ref) => {
+  ): Promise<PreparedBootstrapResource> => {
     const resolved = await resolve(ref);
     if (
       resolved === null || typeof resolved !== "object" ||
@@ -116,10 +122,26 @@ export async function prepareWebPresentationV1(
       mime: resolved.mime,
       browserSource: resolved.browserSource,
     });
-  })));
-  const [styles, scripts] = await Promise.all([
-    prepare(config.styles, "text/css"),
-    prepare(config.scripts, "text/javascript"),
-  ]);
-  return Object.freeze({ styles, scripts });
+  };
+  // Share one bounded pool between styles and scripts. Drain outstanding
+  // resolvers on failure so host cleanup also sees their object URLs.
+  const styles: PreparedBootstrapResource[] = [], scripts: PreparedBootstrapResource[] = [];
+  const total = config.styles.length + config.scripts.length;
+  let next = 0;
+  let failure: { cause: unknown } | undefined;
+  async function run() {
+    while (!failure && next < total) {
+      const index = next++;
+      try {
+        if (index < config.styles.length) styles[index] = await prepare(config.styles[index], "text/css");
+        else {
+          const script = index - config.styles.length;
+          scripts[script] = await prepare(config.scripts[script], "text/javascript");
+        }
+      } catch (cause) { failure ??= { cause }; }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(total, 8) }, run));
+  if (failure) throw failure.cause;
+  return Object.freeze({ styles: Object.freeze(styles), scripts: Object.freeze(scripts) });
 }

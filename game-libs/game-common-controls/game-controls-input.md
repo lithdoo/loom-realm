@@ -88,7 +88,7 @@ start select
 
 ### 2.1 控制设置与输出换键
 
-长按 Select（键盘 Tab）800 ms 打开[控制设置](./game-controls-input-settings.md)。全屏开关跟随当前文档。另两项默认关闭，分别互换 LT ↔ LB、RT ↔ RB 和 N ↔ W、S ↔ E。两项独立且保存在同源 `localStorage`，启动时在首次采样前恢复。
+输入组件默认不挂载设置 UI、不占用长按动作、不读写偏好。产品可调用 `setButtonSwaps({ swapShoulders, swapFaceButtons })`，读取 `buttonSwaps` 并监听 `buttonswapschange`。声明非空 `preferences-key` 后才按该键读写同源存储。若希望使用中文[控制设置](./game-controls-input-settings.md)，在输入脚本后额外加载 `controls-settings.browser.js`，由产品派发打开事件或设置长按时长。
 
 上表是固定的设备基础映射。键盘、手柄和[自定义快照](./game-controls-input-custom-source.md)先按基础按键合并，发布前统一应用互换并按规范顺序重排 State 和 Event。第 3 至 5 节的采集、按住和边缘判断均在互换前完成。按住期间切换设置只在对外集合改变时同步完整 State，不合成 Event。保活沿用最新已换键快照。方向键、Start、Select 及所有原始设备频道不受影响。
 
@@ -142,9 +142,9 @@ export function createFreshControlsStateTracker(
 
 ## 3. 手柄采集
 
-只读取 `mapping === "standard"` 的手柄，沿用现有手柄源的轮询方式：`requestAnimationFrame` 加上 `navigator.getGamepads()`。按下阈值是 `500_000`，和现有 `gamepad.event` 的越阈一致。`leftTrigger` / `rightTrigger` 在硬件上常常是模拟扳机，这里越过阈值之后只当作数字键，载荷里不保留压力。
+统一输入和原始手柄源共用[设备布局识别](./browser/gamepad-layout.ts)，通过 `requestAnimationFrame` 和 `navigator.getGamepads()` 采集所有符合条件的已连接设备。按下阈值是 `500_000`，和现有 `gamepad.event` 的越阈一致。`leftTrigger` / `rightTrigger` 在硬件上常常是模拟扳机，这里越过阈值之后只当作数字键，载荷里不保留压力。
 
-面键和肩键的名字与现有 `GamepadButtonNameV1` 相同，下标见第 2 节。下标 10、11、16（左右摇杆按下、Home）以及四根轴只在本地丢掉。非 standard mapping 的手柄整只忽略。
+面键和肩键的名字与现有 `GamepadButtonNameV1` 相同，下标见第 2 节。下标 10、11、16（左右摇杆按下、Home）以及四根轴只在本地丢掉。未知映射的手柄不会被解释为标准布局。
 
 v1 是一名本地玩家。所有已连接的 standard 手柄先按按键做 OR，再进入第 5 节的合并。订阅者看不到 `gamepadId`。默认情况下，手柄首次可见时已按住的支持键只进入 State。
 
@@ -533,22 +533,15 @@ scripts/build-browser.mjs
 - `game-controls-input` 与 raw Keyboard/Gamepad 组件同时挂载时，两套频道独立；Framework 不去重。
 - browser bundle 的 collision guard 包含第四个 tag，且现有三个 raw device 组件回归测试保持通过。
 
-仓库级落地新增 `test/game-controls-input-v1/qualification.test.mjs`，并新增 root script `test:game-controls-input:qualification`。该 script 至少执行：
+在仓库根目录运行 `npm run test:scope -- controls`，验证控件库及其输入契约。仓库级用例位于 `test/game-controls-input-v1/qualification.test.mjs` 和 `test/game-common-controls-input-v1/qualification.test.mjs`。
 
-~~~text
-npm run build:game-common-controls-input
-npm test -w @loomrealm-game/common-controls
-node --test test/game-controls-input-v1/qualification.test.mjs
-npm run test:frame-targeted-presentation:qualification
+修改跨模块事件投递路径时，运行以下命令覆盖完整的框架包回归、表现、表单、对话和桌面及 PWA 集成。文档验证独立执行。
+
+~~~sh
+npm run test:regression
 npm run docs:check
 npm run docs:build
 ~~~
-
-`test:game-controls-input:qualification` 是本组件的精确门禁，至少执行上面的命令。
-
-`test:game-common-controls-input:qualification` 是产品兼容门禁。同一次执行覆盖 build、`test:game-common-controls-input:qualification:run`（common-controls、Hub/Presentation、Map、Dialogue、Schema Form）、`test/game-controls-input-v1/qualification.test.mjs`、Desktop、PWA M17、frame-targeted 与文档门禁。它不调用精确门禁脚本，避免两条 pipeline 嵌套后漂移。
-
-`npm run test:regression` 单独覆盖 framework 包回归，不并进上述两条脚本。
 
 只有上述 acceptance criteria 和命令全部通过，才把本文状态从 `Draft / Freeze candidate` 改为 `Active / Normative / Frozen / Implemented`。该条件已经满足，记录见第 12 节。`Frozen != Implemented != Qualified`：本文状态停在 Implemented；qualification 证据单独记录，不把本文改写成 Qualified。
 

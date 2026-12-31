@@ -25,13 +25,11 @@ export function validateHostraContentAccess(value: unknown): HostraContentAccess
 }
 
 export function encodeHostraContentAccess(value: HostraContentAccess): string {
-  const encoded = JSON.stringify(validateHostraContentAccess(value));
-  if (Buffer.byteLength(encoded, "utf8") > 4096) throw new TypeError("Invalid Hostra Content access");
-  return encoded;
+  return JSON.stringify(validateHostraContentAccess(value));
 }
 
 export function parseHostraContentAccess(encoded: string): HostraContentAccess {
-  if (typeof encoded !== "string" || Buffer.byteLength(encoded, "utf8") > 4096) throw new TypeError("Invalid Hostra Content access");
+  if (typeof encoded !== "string") throw new TypeError("Invalid Hostra Content access");
   try { return validateHostraContentAccess(JSON.parse(encoded)); }
   catch { throw new TypeError("Invalid Hostra Content access"); }
 }

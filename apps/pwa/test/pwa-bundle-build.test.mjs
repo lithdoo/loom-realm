@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildPwaBundle, validatePwaBundlePayload } from "../scripts/build-bundle.mjs";
+import { buildPwaBundle, readPwaRelease, validatePwaBundlePayload } from "../scripts/build-bundle.mjs";
 
 const fixture = () => ({
   formatVersion: 1,
@@ -91,12 +91,12 @@ test("generic PWA builder emits an app-scoped installation bundle without produc
     });
     assert.equal(result.appId, "fixture-game");
     assert.equal(result.basePath, "/pwa/fixture-game/");
-    assert.match(result.bundleId, /^loomrealm-pwa-v2-[0-9a-f]{64}$/);
+    assert.match(result.bundleId, /^loomrealm-pwa-v3-[0-9a-f]{64}$/);
     const generation = JSON.parse(await readFile(join(outputDir, "generation.json"), "utf8"));
     assert.equal(generation.basePath, "/pwa/fixture-game/");
     assert.equal(generation.appId, "fixture-game");
-    const bundle = JSON.parse(await readFile(join(outputDir, "installation-index.json"), "utf8"));
-    assert.equal(bundle.version, 2);
+    const { index: bundle } = await readPwaRelease(outputDir);
+    assert.equal(bundle.version, 3);
     assert.equal(bundle.content[0].body, undefined);
     const item = bundle.content[0];
     const bytes = await readFile(join(outputDir, "packs", item.pack + ".bin"));
@@ -108,7 +108,8 @@ test("generic PWA builder emits an app-scoped installation bundle without produc
     }
     const launch = JSON.parse(await readFile(join(outputDir, "installation-launch.json"), "utf8"));
     assert.equal(launch.bundleId, result.bundleId);
-    assert.deepEqual(launch.presentation, fixture().presentation);
+    assert.equal(launch.presentation, undefined);
+    assert.deepEqual(bundle.presentation, fixture().presentation);
     const windowSource = await readFile(join(outputDir, "window.js"), "utf8");
     assert.doesNotMatch(windowSource, /installation-bundle\.json|lr-bundle-parts|lr-part-|loomrealm-pwa-downloads|installFixture|decodeBlob/);
     assert.match(windowSource, /installation-launch\.json/);

@@ -207,7 +207,7 @@ Token consumption / successful authority decision MUST happen before a hello Suc
 `protocolVersions` only negotiates `loomrealm.subsystem-control`。
 
 ```text
-array length 1..16
+nonempty array
 entries positive safe integers
 no duplicates
 selected = max(intersection(peerVersions, supportedVersions))
@@ -511,16 +511,7 @@ never wrap
 
 Two sender directions are independent。
 
-Core Control limits：
-
-```text
-max application message           1,048,576 UTF-8 bytes
-max JSON nesting depth            64
-protocolVersions entries          1..16
-bootstrapToken                    1..4096 UTF-8 bytes
-SubsystemRuntimeError.code        1..128 ASCII chars
-SubsystemRuntimeError.message     0..4096 UTF-8 bytes
-```
+Control requires a nonempty unique list of positive safe integer versions and a nonempty bootstrap token. Logical payload scale belongs to the product.
 
 `SubsystemRuntimeError.code` MUST be non-empty ASCII protocol/business diagnostic code；message is optional human diagnostic and not compatibility branching contract。
 
@@ -597,7 +588,7 @@ hello-one-shot
 valid-invalid-consumed-bootstrap-credential
 auth-failure-detail-not-leaked
 version-selection-1
-version-list-1..16-no-duplicate
+version-list-nonempty-no-duplicate
 connection-key-binding
 ready-has-no-data-endpoint-profile-ticket
 ready-does-not-imply-data-connection

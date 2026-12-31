@@ -17,6 +17,7 @@ async function fixture() {
     requests++;
     if (req.headers.authorization !== "Bearer renderer_token") { res.statusCode = 401; return res.end(); }
     if (req.url.endsWith("/missing")) { res.statusCode = 404; return res.end(); }
+    if (req.url.endsWith("/redirect")) { res.writeHead(302, { Location: "/different" }); return res.end(); }
     const bytes = bodies.get(current);
     const observed = version(bytes);
     res.setHeader("Content-Type", "image/png");
@@ -63,6 +64,45 @@ test("expected version, hierarchical routing, and immutable cache identity are e
   assert.equal(f.requests, 3);
   await assert.rejects(client.resource("content", "resource.images", "other", v1), (error) => error.code === "conflict");
   await assert.rejects(client.resource("content", "resource.images", "missing", v2), (error) => error.code === "not-found");
+});
+
+test("resource retention evicts least recently used data, bypasses large bodies and ends on cancellation", async (t) => {
+  const f = await fixture(); t.after(() => f.close());
+  const lifetime = new AbortController();
+  const client = createRendererResourceClient({ origin: f.origin, installationId: "installation", token: "renderer_token" }, lifetime.signal);
+  const chunk = Buffer.alloc(3 * 1024 * 1024, 1);
+  const large = Buffer.alloc(9 * 1024 * 1024, 2);
+  bodies.set("chunk", chunk);
+  bodies.set("large", large);
+  t.after(() => { bodies.delete("chunk"); bodies.delete("large"); });
+  f.setCurrent("chunk");
+  const load = (name, digest = version(chunk)) => client.resource("content", "resource.images", name, digest);
+  await load("a");
+  await load("b");
+  await load("a");
+  await load("c");
+  await load("a");
+  assert.equal(f.requests, 3);
+  await load("b");
+  assert.equal(f.requests, 4);
+  f.setCurrent("large");
+  assert.equal((await load("large", version(large))).bytes.length, large.length);
+  await load("large", version(large));
+  assert.equal(f.requests, 6);
+  lifetime.abort();
+  await assert.rejects(load("a"), (error) => error.code === "cancelled");
+  assert.equal(f.requests, 6);
+});
+
+test("resource credentials are bound at construction and do not follow redirects", async (t) => {
+  const f = await fixture(); t.after(() => f.close());
+  const access = { origin: f.origin, installationId: "installation", token: "renderer_token" };
+  const client = createRendererResourceClient(access, new AbortController().signal);
+  access.token = "different_token";
+  const load = (key) => client.resource("content", "resource.images", key, version(bodies.get("v1")));
+  assert.deepEqual([...(await load("image")).bytes], [1, 2, 3]);
+  await assert.rejects(load("redirect"), (error) => error.code === "unavailable");
+  assert.equal(f.requests, 2);
 });
 
 test("client captures native fetch before business globals can be replaced", async (t) => {

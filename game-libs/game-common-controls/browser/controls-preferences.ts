@@ -1,11 +1,9 @@
 import { DEFAULT_SWAPS, type ButtonSwaps } from "../src/controls-remap.js";
 
-const STORAGE_KEY = "loomrealm:game-controls:button-swaps:v1";
-
-export function loadSwaps(target: Window): { swaps: ButtonSwaps; storageFailed: boolean } {
+export function loadSwaps(target: Window, key: string): { swaps: ButtonSwaps; storageFailed: boolean } {
   let stored: string | null;
   try {
-    stored = target.localStorage.getItem(STORAGE_KEY);
+    stored = target.localStorage.getItem(key);
   } catch {
     return { swaps: DEFAULT_SWAPS, storageFailed: true };
   }
@@ -25,9 +23,9 @@ export function loadSwaps(target: Window): { swaps: ButtonSwaps; storageFailed: 
   return { swaps: DEFAULT_SWAPS, storageFailed: false };
 }
 
-export function saveSwaps(target: Window, swaps: ButtonSwaps): boolean {
+export function saveSwaps(target: Window, key: string, swaps: ButtonSwaps): boolean {
   try {
-    target.localStorage.setItem(STORAGE_KEY, JSON.stringify(swaps));
+    target.localStorage.setItem(key, JSON.stringify(swaps));
     return true;
   } catch {
     return false;

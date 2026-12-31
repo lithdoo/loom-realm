@@ -1,27 +1,26 @@
-import { chromium } from "playwright";
+import { isolatedContext } from "./chromium.mjs";
 
 export const productUrl = process.env.LOOMREALM_PWA_URL;
 if (!productUrl) throw new Error("LOOMREALM_PWA_URL is required");
 
 export async function openProduct(options = {}) {
-  const browser = await chromium.launch({ headless: true });
   const { beforeGoto, ...contextOptions } = options;
-  const context = await browser.newContext({ serviceWorkers: "allow", ...contextOptions });
-  const page = await context.newPage();
+  const context = await isolatedContext({ serviceWorkers: "allow", ...contextOptions });
   const diagnostics = [];
-  page.on("console", (message) => diagnostics.push(`console:${message.type()}:${message.text()}`));
-  page.on("pageerror", (error) => diagnostics.push(`pageerror:${error.stack ?? error.message}`));
-  if (beforeGoto !== undefined) await beforeGoto({ context, page });
-  await page.goto(productUrl, { waitUntil: "domcontentloaded" });
   try {
+    const page = await context.newPage();
+    page.on("console", (message) => diagnostics.push(`console:${message.type()}:${message.text()}`));
+    page.on("pageerror", (error) => diagnostics.push(`pageerror:${error.stack ?? error.message}`));
+    if (beforeGoto !== undefined) await beforeGoto({ context, page });
+    await page.goto(productUrl, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === "ready" || document.documentElement.dataset.loomrealmProduct === "failed", null, { timeout: 30_000 });
     const failure = await page.evaluate(() => window.__loomrealmPwa.failure);
     if (failure) throw new Error(`PWA product failed: ${failure}`);
+    return { context, page, diagnostics, close: () => context.close() };
   } catch (cause) {
-    await browser.close();
+    await context.close();
     throw new Error(`${cause instanceof Error ? cause.message : String(cause)}\n${diagnostics.join("\n")}`);
   }
-  return { browser, context, page, diagnostics, async close() { await browser.close(); } };
 }
 
 export async function waitForDemo(page) {

@@ -1,6 +1,11 @@
 import type { CarrierClosed, MessageCarrier } from "@loomrealm/foundation";
 import WebSocket, { type RawData } from "ws";
 
+// Wire encodes at most 128 Ki UTF-16 units per fragment, plus escaping and
+// framing. This window bounds physical allocations independently per socket.
+export const MAX_WEBSOCKET_FRAME_BYTES = 1_048_576;
+const RECEIVE_WINDOW = Object.freeze({ maxBufferedMessages: 64, maxBufferedBytes: MAX_WEBSOCKET_FRAME_BYTES });
+
 interface Deferred<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;
@@ -24,10 +29,10 @@ function deferred<T>(): Deferred<T> {
 
 export function createWebSocketCarrier(
   socket: WebSocket,
-  buffering?: {
+  buffering: {
     readonly maxBufferedMessages: number;
     readonly maxBufferedBytes: number;
-  },
+  } = RECEIVE_WINDOW,
 ): MessageCarrier {
   const terminal = deferred<CarrierClosed>();
   const queued: string[] = [];
@@ -62,11 +67,7 @@ export function createWebSocketCarrier(
     const waiter = waiters.shift();
     if (waiter === undefined) {
       const bytes = Buffer.byteLength(message, "utf8");
-      if (
-        buffering !== undefined &&
-        (queued.length + 1 > buffering.maxBufferedMessages ||
-          queuedBytes + bytes > buffering.maxBufferedBytes)
-      ) {
+      if (queued.length + 1 > buffering.maxBufferedMessages || queuedBytes + bytes > buffering.maxBufferedBytes) {
         lose(new Error("WebSocket carrier receive buffer exceeded"));
         return;
       }

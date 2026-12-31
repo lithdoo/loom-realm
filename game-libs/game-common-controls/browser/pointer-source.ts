@@ -61,7 +61,7 @@ export function createPointerInputSource(target: Window): DeviceInputSource {
         if (pointerKind === null) return;
         let tracked = pointers.get(event.pointerId);
         if (tracked === undefined) {
-          if (event.type !== "pointerdown" || pointers.size >= 32) return;
+          if (event.type !== "pointerdown") return;
           const sample: PointerSampleV1 = Object.freeze({
             pointerId: nextPointerId++, kind: pointerKind,
             x: coordinate(event.clientX, target.innerWidth), y: coordinate(event.clientY, target.innerHeight),

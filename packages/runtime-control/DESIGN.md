@@ -57,7 +57,7 @@ one inbound reader
 one dispatcher
 one outbound writer
 same-sender Request ID namespace
-profile message/depth limits
+message representation and fragmentation
 pending/terminal state
 ```
 
@@ -885,20 +885,14 @@ Request ID is correlation only，not operation identity/idempotency key。
 
 ---
 
-## 15. Inbound Pipeline / Profile Limits
+## 15. Inbound Pipeline
 
 Exact order：
 
 ```text
-carrier string
+ordered physical frames
 ↓
-actual UTF-8 bytes <= 1,048,576
-↓
-Wire parseJsonText
-↓
-JSON container depth <= 64
-↓
-Runtime Control profile/domain limits
+Wire parseJsonText with Unicode validation
 ↓
 Wire decodeJsonRpcMessage
 ↓
@@ -913,26 +907,7 @@ protocol state gate
 typed role handler
 ```
 
-Profile hard limits：
-
-```text
-Control
-    protocolVersions entries         1..16
-    bootstrapToken                   1..4096 UTF-8 bytes
-    SubsystemRuntimeError.code       1..128 ASCII chars
-    SubsystemRuntimeError.message    0..4096 UTF-8 bytes
-
-Frame
-    business JsonValue               <= 524,288 bytes
-    JsonValue string                 <= 262,144 UTF-8 bytes
-    object key                       <= 256 UTF-8 bytes
-    array elements                   <= 16,384
-    object members                   <= 16,384
-    frameId / activationId           1..128 UTF-8 bytes
-    targetSubsystemKey               1..256 UTF-8 bytes
-    FrameFailure.code                1..128 ASCII chars
-    FrameFailure.message             0..4096 UTF-8 bytes
-```
+Validate nonempty identities, valid JSON, unique positive versions and the exact method schema. Product data has no global byte, count or depth budget.
 
 Unpaired surrogate rejects at Runtime Control profile layer。
 
@@ -940,28 +915,9 @@ Source-level duplicate JSON member observable semantics follow frozen Wire / ECM
 
 ---
 
-## 16. Outbound Bounded Preflight
+## 16. Outbound validation and framing
 
-```text
-typed method value
-↓
-method/profile schema validation
-↓
-bounded serialized UTF-8 size measurement
-↓
-Wire stringifyJson
-↓
-serialized writer
-```
-
-MUST NOT stringify an arbitrarily expanding shared DAG first and only then check 1 MiB。
-
-Bounded measurement counts JSON wire expansion per occurrence and stops once a hard limit is exceeded。
-
-```text
-Wire owns JsonValue validity/serialization semantics
-Runtime Control owns profile resource budget
-```
+Validate the method and JSON before publication. Use iterative serialization and the shared framed text carrier. Physical acknowledgements release the next fragment while the RPC remains pending until a valid response, timeout or terminal. Never interleave independent logical sends.
 
 ---
 
@@ -1030,7 +986,7 @@ Exact lifecycle：
 ```text
 validate params/options/state
 ↓
-bounded encode/preflight
+iterative encode/preflight
 ↓
 allocate next monotonic Request ID
 ↓
@@ -1062,7 +1018,7 @@ deadline first
 Frame deadline：
 
 ```text
-1000 <= frameDeadlineMs <= 300000
+1 <= frameDeadlineMs <= 2_147_483_647
 integer milliseconds
 sender-local
 stable for one Control Connection
@@ -1202,14 +1158,14 @@ public-surface
     no-internal-dispatcher-id-pending-exports
 
 representation/profile
-    actual-utf8-message-1mib
-    json-depth-64
+    multi-frame-message-roundtrip
+    deep-and-wide-json
     no-batch
     malformed-json
     unpaired-surrogate
-    control/frame limits
+    control/frame exact schemas
     duplicate-json-source-follows-wire-json-parse
-    bounded-shared-dag-outbound-size
+    shared-dag-serialization
 
 reader/dispatcher
     exactly-one-carrier-reader
@@ -1238,7 +1194,7 @@ request-id
 hello/control
     hello-first
     hello-one-shot
-    version-list-1..16-no-duplicate
+    nonempty-version-list-no-duplicate
     unsupported-before-auth-callback
     generic-auth-failure
     auth-callback-main-owned
@@ -1261,7 +1217,7 @@ frame
 
 deadline
     deterministic-injected-scheduler
-    frame-1000-300000-bounds
+    host-selected-representable-timer-range
     hello-shutdown-positive-finite
     stable-per-connection
     deadline-not-in-wire
@@ -1381,8 +1337,8 @@ failure
 7. same-sender Control+Frame Request IDs strict monotonic、positive safe integer、never reuse/wrap；
 8. one carrier unit = one UTF-8 JSON text JSON-RPC object；Batch forbidden；
 9. source duplicate JSON semantics follow frozen Wire/JSON.parse；no second parser；
-10. profile limits belong Runtime Control；Wire retains generic representation authority；
-11. bounded outbound size preflight precedes full stringify materialization；
+10. Runtime Control owns method and direction checks. Wire owns JSON representation.
+11. validate messages and fragment physical transfers in order.
 12. hello mechanics/version/state belong Runtime Control；Launch Attempt/token authority belongs Main；
 13. hello Success before usable Subsystem peer；status/Frame before hello fatal；
 14. `stopped` only from actual physical termination observation；

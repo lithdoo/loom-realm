@@ -1,4 +1,4 @@
-import { utf8ByteLength, type JsonValue } from "@loomrealm/wire";
+import type { JsonValue } from "@loomrealm/wire";
 import { sessionEventError } from "./failure.js";
 import type {
   SessionEvent,
@@ -12,7 +12,7 @@ import type {
 } from "./model.js";
 import { SessionEventDelivery } from "./subscription.js";
 import {
-  SESSION_EVENT_LIMITS,
+  isUnicodeScalarString,
   snapshotJsonValue,
   validateChannels,
   validatePublish,
@@ -48,7 +48,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 function validateSubsystemKey(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0 || utf8ByteLength(value) > 1024) {
+  if (!isUnicodeScalarString(value) || value.length === 0) {
     throw new TypeError("Invalid Session Event Runtime identity");
   }
   return value;
@@ -205,7 +205,7 @@ export class SessionEventHub {
   ): void {
     if (this.terminalValue) throw sessionEventError("TERMINAL", "Session Event Hub is terminal");
     if (this.hostLifecycle !== null) throw new Error("Host lifecycle publisher already exists");
-    if (typeof sessionEpoch !== "string" || sessionEpoch.length === 0 || utf8ByteLength(sessionEpoch) > 1024) {
+    if (!isUnicodeScalarString(sessionEpoch) || sessionEpoch.length === 0) {
       throw new TypeError("Invalid Host lifecycle session epoch");
     }
     if (initialState !== undefined && initialState !== "background" && initialState !== "foreground") {
@@ -273,7 +273,8 @@ export class SessionEventHub {
       const event: SessionEvent = Object.freeze({
         channel: input.channel,
         type: input.type,
-        payload: snapshotJsonValue(input.payload),
+        // Validation has already detached and deeply frozen the payload.
+        payload: input.payload,
         source,
       });
       subscription.enqueue(event);
@@ -290,9 +291,6 @@ export class SessionEventHub {
       throw sessionEventError("INVALID_REQUEST", "Subscription listener must be a function", ["listener"]);
     }
     const channels = validateChannels(rawChannels);
-    if (binding.subscriptions.size >= SESSION_EVENT_LIMITS.subscriptionsPerClient) {
-      throw sessionEventError("LIMIT_EXCEEDED", "Live subscription limit exceeded");
-    }
     const subscription = new HubSubscription(
       binding,
       new Set(channels),

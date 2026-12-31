@@ -90,11 +90,10 @@ PokeMan 或其他产品通过正常 package/artifact consumption 获取 bundle�
 
 ## 6. Required Verification
 
-```text
-npm run build -w @loomrealm-game/common-controls
-npm test -w @loomrealm-game/common-controls
-npm run test:game-controls-input:qualification
-npm run test:game-common-controls-input:qualification
+单独验证控件可运行 `npm run test:scope -- controls`。提交跨模块变更前运行完整回归及文档检查。
+
+```sh
+npm run test:regression
 npm run docs:check
 npm run docs:build
 git diff --check

@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ChildProcess } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   createHostraRuntimeHosting as createProductionHostraRuntimeHosting,
@@ -43,7 +45,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function prepared(t) {
+async function prepared(t, key = "root") {
   const root = await mkdtemp(path.join(os.tmpdir(), "loomrealm-runtime-"));
   t.after(async () => {
     const { rm } = await import("node:fs/promises");
@@ -52,12 +54,12 @@ async function prepared(t) {
   await mkdir(path.join(root, "subsystems"));
   await writeFile(path.join(root, "game.json"), JSON.stringify({
     formatVersion: 1,
-    initial: { subsystem: "root", input: null },
-    subsystems: [{ key: "root" }],
+    initial: { subsystem: key, input: null },
+    subsystems: [{ key }],
   }));
   await writeFile(path.join(root, "launch.hostra.json"), JSON.stringify({
     formatVersion: 1,
-    subsystems: [{ key: "root", module: "subsystems/root.mjs" }],
+    subsystems: [{ key, module: "subsystems/root.mjs" }],
   }));
   await writeFile(path.join(root, "subsystems", "root.mjs"), `
     export default () => ({
@@ -67,7 +69,7 @@ async function prepared(t) {
   return prepareHostraGame({ source: { installationRoot: root }, runnerPolicy: policy });
 }
 
-test("Runner environment uses the exact allowlist and reserved bootstrap", () => {
+test("Runner environment uses the exact allowlist and omits bootstrap credentials", () => {
   const environment = buildRunnerEnvironment({
     PATH: "path",
     TEMP: "temp",
@@ -75,14 +77,24 @@ test("Runner environment uses the exact allowlist and reserved bootstrap", () =>
     NODE_PATH: "secret",
     HOSTRA_RPC_TOKEN: "secret",
     ELECTRON_RUN_AS_NODE: "parent-controlled-value",
-  }, "bootstrap");
+  });
   assert.equal(environment.PATH, "path");
   assert.equal(environment.TEMP, "temp");
-  assert.equal(environment.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP, "bootstrap");
+  assert.equal(environment.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP, undefined);
   assert.equal(environment.NODE_OPTIONS, undefined);
   assert.equal(environment.NODE_PATH, undefined);
   assert.equal(environment.HOSTRA_RPC_TOKEN, undefined);
   assert.equal(environment.ELECTRON_RUN_AS_NODE, undefined);
+});
+
+test("a malformed bootstrap pipe releases early IPC listeners and the Runner exits", { timeout: 5000 }, async (t) => {
+  const runner = spawn(process.execPath, [fileURLToPath(new URL("../dist/runner/entry.js", import.meta.url))], {
+    stdio: ["pipe", "ignore", "ignore", "ipc"],
+  });
+  t.after(() => { if (runner.exitCode === null) runner.kill(); });
+  const exited = once(runner, "exit");
+  runner.stdin.end('{"truncated":');
+  assert.deepEqual(await exited, [1, null]);
 });
 
 test("production RuntimeHosting rejects a missing Shared State Authority", async (t) => {
@@ -93,10 +105,11 @@ test("production RuntimeHosting rejects a missing Shared State Authority", async
   );
 });
 
-test("RuntimeHosting launches the package Runner, acquires once, and observes actual exit", async (t) => {
-  const game = await prepared(t);
+test("the Runner receives large subsystem keys through its one-shot bootstrap pipe", { timeout: 10_000 }, async (t) => {
+  const subsystemKey = "世界".repeat(24_000);
+  const game = await prepared(t, subsystemKey);
   const hosting = createHostraRuntimeHosting({ launchPlan: game.launchPlan });
-  const hosted = await hosting.launch({ subsystemKey: "root", bootstrapToken: "token" }, new AbortController().signal);
+  const hosted = await hosting.launch({ subsystemKey, bootstrapToken: "token" }, new AbortController().signal);
   const carrier = await hosted.runtimeControl.acquire(new AbortController().signal);
   await assert.rejects(hosted.runtimeControl.acquire(new AbortController().signal));
   await assert.rejects(hosted.requestTermination(AbortSignal.abort(new Error("before commit"))));
@@ -235,8 +248,10 @@ test("wrong capability paths do not consume the one valid connection", async (t)
   const fixtureEntry = path.join(game.launchPlan.canonicalInstallationRoot, "fixture-runner.mjs");
   await writeFile(fixtureEntry, `
     import { rename, writeFile } from "node:fs/promises";
-    const bootstrap = JSON.parse(process.env.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP);
-    delete process.env.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP;
+    process.stdin.setEncoding("utf8");
+    let encoded = "";
+    for await (const chunk of process.stdin) encoded += chunk;
+    const bootstrap = JSON.parse(encoded);
     const endpoint = bootstrap.controlEndpoint;
     if (typeof endpoint !== "string" || !endpoint.startsWith("ws://")) {
       throw new Error("Runner fixture did not receive a control endpoint");
@@ -310,9 +325,11 @@ test("dedicated Events endpoint rejects a wrong path and accepts a fresh sequent
   await writeFile(fixtureEntry, `
     import { rename, writeFile } from "node:fs/promises";
     import WebSocket from ${JSON.stringify(wsModule)};
-    const bootstrap = JSON.parse(process.env.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP);
+    process.stdin.setEncoding("utf8");
+    let encoded = "";
+    for await (const chunk of process.stdin) encoded += chunk;
+    const bootstrap = JSON.parse(encoded);
     const endpoint = process.env.LOOMREALM_HOSTRA_SESSION_EVENTS_ENDPOINT;
-    delete process.env.LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP;
     delete process.env.LOOMREALM_HOSTRA_SESSION_EVENTS_ENDPOINT;
     const open = (url) => new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
@@ -375,13 +392,13 @@ test("spawn failure is mapped without returning HostedRuntime", async (t) => {
   );
 });
 
-test("oversized bootstrap rejection closes the already-created attempt listener", async (t) => {
+test("invalid bootstrap serialization closes the already-created attempt listeners", async (t) => {
   const game = await prepared(t);
   const plan = Object.freeze({
     ...game.launchPlan,
     runtimes: Object.freeze(game.launchPlan.runtimes.map((runtime) => Object.freeze({
       ...runtime,
-      physicalModule: `${runtime.physicalModule}${"x".repeat(17_000)}`,
+      physicalModule: 1n,
     }))),
   });
   await assert.rejects(
@@ -426,7 +443,9 @@ test("termination grace escalates a POSIX child that ignores the normal request"
 test("normal termination request failure still commits and runs force convergence", async (t) => {
   const game = await prepared(t);
   const fixtureEntry = path.join(game.launchPlan.canonicalInstallationRoot, "termination-fixture.mjs");
-  await writeFile(fixtureEntry, "setInterval(() => {}, 1000);");
+  // Never read stdin. A launcher waiting for pipe shutdown instead of the
+  // write callback would block before it can even request termination.
+  await writeFile(fixtureEntry, "setTimeout(() => process.exit(42), 3000);");
   const plan = Object.freeze({
     ...game.launchPlan,
     runnerEntry: fixtureEntry,

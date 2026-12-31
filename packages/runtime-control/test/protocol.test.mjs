@@ -50,6 +50,16 @@ async function rawMainSession() {
   return { pair, incoming, main };
 }
 
+test("a valid final response settles its correlation before immediate peer close", async () => {
+  const { pair, incoming, main } = await rawMainSession();
+  const operation = main.frame.initialize({ frameId: "last", input: null });
+  const request = JSON.parse((await incoming.next()).value);
+  await pair.right.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: {} }));
+  await pair.right.close();
+  assert.equal((await operation).kind, "success");
+  assert.equal((await main.terminal).kind, "carrier-closed");
+});
+
 test("syntax and envelope failures map to distinct fatal diagnostics", async () => {
   for (const [text, code] of [
     ["{", -32700],

@@ -60,6 +60,8 @@ Hostra launches HOSTRA_SUBCMD
 
 PREPARE failure happens before Runner/business Definition side effect。Partial startup failure enters the same idempotent termination funnel。
 
+产品通过 [Desktop 入口](../../../apps/desktop/README.md) 指定窗口标题与尺寸。只转交固定 Hostra 版本支持的外观字段，拒绝不支持的原生图标或全屏请求。窗口身份、可信 URL、调试权限由宿主掌握。Main 和 Runner 共用产品给出的帧看门狗，保留平台计时器可表示范围及退出顺序校验。
+
 ## 4. Trusted Document / Renderer Identity
 
 Only trusted top-level navigation can acquire one document bootstrap material and create a Renderer candidate。Subresource、fetch/XHR、iframe or replay cannot mint a participant。
@@ -77,6 +79,16 @@ same-generation Data reconnect
 ```
 
 Document material contains only narrow one-time connection facts。Bearer/capability material must be consumed and removed from page-visible bootstrap state before business scripts run。
+
+### Content 授权和读取
+
+运行会话只获得 records、groups、resources 权限。文档仅获得 resources。Content 服务在宿主仍持有有效会话或文档时按请求续租，允许设备休眠后恢复。Renderer Control 物理连接关闭、文档被替换或宿主结束时撤销相应令牌并取消在途读取。独立的显式到期授权不续租。HTTP 共享缓存不能跳过授权。
+
+FSDB 打开时校验目录和文件身份。Content 对首次请求的条目增量计算 SHA-256 并记录 schema 结果，随后每次读取都校验字节数和摘要。GET 先在内存或独占临时文件中暂存，经验证后通过原文件句柄按背压发送。HEAD 与 304 同样校验，无需暂存正文。单个文件没有框架字节预算，临时空间不足会导致读取失败。
+
+Content 在鉴权后按到达顺序调度读取。内部工作窗口限制同时占用文件句柄与暂存区的请求数，窗口满时等待，轮到后重新核查授权有效期。断连、撤销和服务关闭都会取消排队和在途工作，释放读租约、关闭临时文件并清理路径。
+
+JSONL 按行验证，单条 JSON 记录仍需要容纳该记录的解析空间。Renderer 对小资源按最近使用顺序淘汰，超出缓存空间的单项直接交给调用者。文档结束释放缓存与 Blob URL。调用方取得的字节数组独立可改。
 
 ## 5. Renderer / Presentation
 
@@ -105,6 +117,8 @@ Content
 
 Current Session Events uses a dedicated loopback WebSocket capability path。RuntimeHosting creates the listener before spawn, passes `LOOMREALM_HOSTRA_SESSION_EVENTS_ENDPOINT`, Runner copies/scrubs it, completes binding, then imports business Definition。Source identity comes from the launch Runtime binding, never publisher payload。
 
+Runner 的启动 JSON 由父进程通过一次性标准输入管道写入，结束后再解析。Data 从 Browser 经 Broker 中继到 Runner，使用 Wire 分片、确认和有序重组。中继只排队物理帧。未消费消息积压会终止对应 Data 连接，沿既有同代替换流程恢复。每条 Control、State、Session Events 和 Presentation Events 连接独立调度，不复用 Data 的队列或关闭状态。
+
 Carrier loss follows each contract independently；it does not create a generic reconnect coordinator or reset unrelated authority。
 
 ## 7. Security
@@ -132,17 +146,13 @@ Late callbacks after terminal are inert and cannot recreate current authority。
 
 ## 9. Current Qualification
 
-Run on the same candidate SHA and pinned Hostra source：
+在同一个候选提交上验证 Desktop 与 Hostra 集成。将 `HOSTRA_SOURCE_DIR` 指向固定版本的 Hostra 源码，具体版本由[基线测试](../../../test/m15-boundary.test.mjs)核对。
 
-```text
-npm run test:game-launcher-hostra
-npm test -w @loomrealm/desktop
-node scripts/ci/run-capability.mjs desktop
-node scripts/ci/run-capability.mjs desktop-full
-npm run test:regression
+```sh
+npm run test:scope -- desktop hostra
 ```
 
-The opt-in `desktop-full` environment requirements are documented by the CI capability runner。Historical `test:m15` names are retired and must not appear in current runbooks。
+日常 CI 和完整资格工作流都通过 `node scripts/ci/run-capability.mjs desktop` 验证桌面路径。工作流另外准备固定的 Hostra 运行时、图形环境及沙箱。其他测试范围和发布要求见[测试策略](../../30-development/testing.md)。
 
 ## 10. Final Invariants
 

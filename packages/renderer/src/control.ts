@@ -317,7 +317,8 @@ function validateRendererPresentationEventBinding(
   let valid = false;
   try {
     valid = binding !== null && typeof binding === "object" &&
-      typeof binding.publish === "function";
+      typeof binding.publish === "function" &&
+      (binding.reportFailure === undefined || typeof binding.reportFailure === "function");
   } catch {
     // Accessor-backed integration objects are not valid capability bindings.
   }
@@ -836,12 +837,20 @@ class ControlHolder implements RendererControlHolder {
         const queued = this.presentationPublications[index];
         this.presentationPublications[index] = undefined;
         if (queued === undefined || queued.epoch !== this.presentationPublicationEpoch) continue;
+        if (queued.event.kind !== "publication") continue;
+        const publication = queued.event.publication;
         try {
-          if (queued.event.kind === "publication") {
-            await this.presentationEvents?.publish(queued.event.publication);
-          }
-        } catch {
-          // Publication failure is presentation-local and does not alter authority.
+          if (!this.presentationEvents) throw new Error("No Presentation Event binding");
+          await this.presentationEvents.publish(publication);
+        } catch (cause) {
+          // Diagnostics must never interrupt the FIFO or reveal payloads by default.
+          try {
+            if (this.presentationEvents?.reportFailure) {
+              this.presentationEvents.reportFailure(cause, publication);
+            } else {
+              console.warn("Presentation Event publication failed", cause);
+            }
+          } catch { /* A diagnostic sink is not an authority. */ }
         }
       }
       this.presentationPublications = [];

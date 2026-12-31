@@ -1,9 +1,6 @@
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { RendererDataBinding } from "@loomrealm/platform-ports";
-import {
-  connectBoundedDataCarrier,
-  type DataBufferPolicy,
-} from "./data-websocket.js";
+import { connectBoundedDataCarrier } from "./data-websocket.js";
 
 interface AuthorityTuple {
   readonly subsystemKey: string;
@@ -44,7 +41,7 @@ export class DesktopRendererDataBinding {
   private readonly slots = new Map<string, Slot>();
   private closed = false;
 
-  constructor(private readonly policy: DataBufferPolicy) {
+  constructor() {
     this.binding = Object.freeze({
       acquire: (
         subsystemKey: string,
@@ -99,7 +96,7 @@ export class DesktopRendererDataBinding {
     if (this.closed) throw new Error("Renderer Data binding closed");
     const slot = this.slot(tuple.subsystemKey);
     if (slot.prepared !== null) throw new Error("Renderer Data candidate already prepared");
-    const carrier = await connectBoundedDataCarrier(endpoint, signal, this.policy);
+    const carrier = await connectBoundedDataCarrier(endpoint, signal);
     if (signal.aborted || slot.prepared !== null) {
       void carrier.close().catch(() => {});
       throw signal.aborted ? signal.reason : new Error("Renderer Data candidate already prepared");

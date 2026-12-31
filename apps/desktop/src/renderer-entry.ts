@@ -63,7 +63,9 @@ async function resolveBootstrapResource(
   const contentVersion = response.headers.get("x-loom-content-version");
   const mime = response.headers.get("content-type");
   if (!contentVersion || !mime) throw new Error("Presentation resource metadata unavailable");
-  const source = NativeURL.createObjectURL(new Blob([await response.arrayBuffer()], { type: mime }));
+  const blob = await response.blob();
+  lifetime.signal.throwIfAborted();
+  const source = NativeURL.createObjectURL(blob);
   objectUrls.push(source);
   return Object.freeze({ contentVersion, mime, browserSource: source });
 }
@@ -71,6 +73,10 @@ async function resolveBootstrapResource(
 void (async () => {
   const envelope = bootstrap();
   const objectUrls: string[] = [];
+  lifetime.signal.addEventListener("abort", () => {
+    for (const source of objectUrls) NativeURL.revokeObjectURL(source);
+    objectUrls.length = 0;
+  }, { once: true });
   const resourceClient = createRendererResourceClient(envelope.content, lifetime.signal);
   const [controlCarrier, dataBinding, presentationEventCarrier, hostLifecycle] = await Promise.all([
     connectBrowserControlCarrier(envelope.controlEndpoint, lifetime.signal, NativeWebSocket),
@@ -106,9 +112,6 @@ void (async () => {
   document.documentElement.dataset.loomrealmRenderer = outcome.kind;
   document.documentElement.dataset.loomrealmRendererIdentity = envelope.rendererIdentity;
   document.documentElement.dataset.loomrealmPresentation ??= "ready";
-  lifetime.signal.addEventListener("abort", () => {
-    for (const source of objectUrls) NativeURL.revokeObjectURL(source);
-  }, { once: true });
 })().catch(() => {
   document.documentElement.dataset.loomrealmRenderer = "failed";
   lifetime.abort();

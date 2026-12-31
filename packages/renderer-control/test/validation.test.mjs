@@ -8,6 +8,7 @@ import {
   decodeRendererControlMessage,
   encodeRendererControlMessage,
   validateRendererAuthoritySnapshotV2,
+  validateRendererHelloParamsV2,
 } from "../dist/validation.js";
 
 const valid = () => ({
@@ -36,31 +37,29 @@ test("whole Snapshot validation returns detached frozen exact state", () => {
 });
 
 test("closed schema and current relations fail closed", () => {
+  assert.throws(() => validateRendererHelloParamsV2({ rendererControlToken: 't', protocolVersions: new Array(1) }));
   assert.throws(() => validateRendererAuthoritySnapshotV2({ ...valid(), extra: true }));
   assert.throws(() => validateRendererAuthoritySnapshotV2({ ...valid(), inputTarget: { subsystemKey: "a", frameId: "f", activationId: "other" } }));
   assert.throws(() => validateRendererAuthoritySnapshotV2({ ...valid(), runtimes: [...valid().runtimes, ...valid().runtimes] }));
 });
 
-test("exact outbound preflight rejects actual messages beyond one MiB", () => {
+test("exact outbound preflight accepts actual messages beyond one MiB", () => {
   const raw = { ...valid(), stack: [], dataAuthorities: [] };
   raw.runtimes = Array.from({ length: 5000 }, (_, index) => ({
     subsystemKey: `${index}:${"x".repeat(240)}`,
     state: "ready",
   }));
-  assert.throws(() => prepareRendererHelloResultV2(raw));
+  assert.ok(prepareRendererHelloResultV2(raw).length > 1_048_576);
 });
 
-test("profile rejects JSON container depth 65", () => {
+test("codec accepts JSON container depth 65", () => {
   let value = null;
   for (let depth = 0; depth < 65; depth += 1) value = [value];
-  assert.throws(() => encodeRendererControlMessage(value), /depth exceeds limit/);
+  assert.equal(encodeRendererControlMessage(value), JSON.stringify(value));
 });
 
-test("profile rejects a container with 16,385 members", () => {
+test("codec accepts an RPC envelope with 16,385 array members", () => {
   const value = Array.from({ length: 16_385 }, () => null);
-  assert.throws(() => encodeRendererControlMessage(value), /member limit exceeded/);
-  assert.throws(
-    () => decodeRendererControlMessage(JSON.stringify(value)),
-    /member limit exceeded/,
-  );
+  const message = { jsonrpc: "2.0", id: 1, result: value };
+  assert.deepEqual(decodeRendererControlMessage(encodeRendererControlMessage(message)), message);
 });

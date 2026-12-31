@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createHash } from "node:crypto";
+import { readPwaRelease } from "../scripts/build-bundle.mjs";
+import { writeIndex } from "../scripts/build-packs.mjs";
 import { pwaBundleId } from "../scripts/pwa-bundle-id.mjs";
-import { indexPath, packPath, wire } from "../src/offline-format.mjs";
+import { packPath, wire } from "../src/offline-format.mjs";
 import { build } from "./helpers/offline-product.mjs";
+import { isolatedContext } from "./helpers/chromium.mjs";
 
 function deferred() {
   let resolve;
@@ -16,13 +18,14 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function site(t) {
+async function site(t, { persistent = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "lr-download-"));
   let context;
   const requests = [];
-  const host = { requests, root };
+  const host = { requests, root, files: [] };
   const server = createServer(async (req, res) => {
     const file = new URL(req.url, "http://localhost").pathname.slice("/game/".length) || "index.html";
+    host.files.push(file);
     try {
       const transfer = file.endsWith(".bin");
       if (transfer) requests.push({ file, range: req.headers.range, time: Date.now() });
@@ -46,10 +49,15 @@ async function site(t) {
     server.close();
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
-  host.restart = async () => {
-    await context?.close();
-    context = await chromium.launchPersistentContext(join(root, "profile"), { headless: true });
-  };
+  if (persistent) {
+    host.restart = async () => {
+      await context?.close();
+      context = await chromium.launchPersistentContext(join(root, "profile"), { headless: true });
+    };
+    await host.restart();
+  } else {
+    context = await isolatedContext();
+  }
   host.open = async (query = "", init) => {
     const page = await context.newPage();
     if (init) await page.addInitScript(init);
@@ -58,7 +66,6 @@ async function site(t) {
     await page.goto(origin + "/game/" + query);
     return page;
   };
-  await host.restart();
   return host;
 }
 
@@ -79,10 +86,10 @@ function cut(res, bytes, length) {
 
 
 async function index(host) {
-  return JSON.parse(await readFile(join(host.product.outputDir, indexPath)));
+  return (await readPwaRelease(host.product.outputDir)).index;
 }
 
-test("packs retry truncation and 503 from zero, serve ranges and copy unchanged packs on update", async t => {
+test("packs retry truncation and 503 from zero, serve ranges and share unchanged packs on update", async t => {
   const host = await site(t);
   host.product = await build(host.root, "game", 1, "old", { large: true });
   const first = await index(host);
@@ -104,7 +111,7 @@ test("packs retry truncation and 503 from zero, serve ranges and copy unchanged 
   host.product = await build(host.root, "game", 2, "next", { large: true });
   host.requests.length = 0;
   host.respond = undefined;
-  const updated = await state(await host.open(), "confirmed");
+  const updated = await state(await host.open("?lr-update=1"), "confirmed");
   assert.notEqual(updated.installationId, old.installationId);
   const changed = (await index(host)).packs.filter(p => !first.packs.some(old => old.hash === p.hash));
   assert.equal(changed.length, 1);
@@ -113,8 +120,8 @@ test("packs retry truncation and 503 from zero, serve ranges and copy unchanged 
 });
 
 test("interrupted staging survives restart, skips good packs and repairs same-size damage", { timeout: 30000 }, async t => {
-  const host = await site(t);
-  host.product = await build(host.root, "game", 1, "resume", { large: true });
+  const host = await site(t, { persistent: true });
+  host.product = await build(host.root, "game", 1, "resume", { large: true, serialized: true });
   const { packs } = await index(host);
   const paused = deferred();
   host.respond = (res, bytes) => {
@@ -125,22 +132,22 @@ test("interrupted staging survives restart, skips good packs and repairs same-si
   await paused.promise;
   await page.evaluate(async name => {
     const root = await navigator.storage.getDirectory();
-    const installs = await (await root.getDirectoryHandle("loomrealm-pwa-v2")).getDirectoryHandle("installations");
+    const installs = await (await root.getDirectoryHandle("loomrealm-pwa-v3")).getDirectoryHandle("installations");
     const directory = (await installs.values().next()).value;
     const file = await (await directory.getDirectoryHandle("packs")).getFileHandle(name);
     const writer = await file.createWritable({ keepExistingData: true });
-    await writer.write(new Uint8Array([99]));
+    const original = new Uint8Array(await (await file.getFile()).slice(0, 1).arrayBuffer());
+    await writer.write(Uint8Array.of(original[0] ^ 1));
     await writer.close();
     window.dispatchEvent(new PageTransitionEvent("pagehide"));
   }, packs[0].hash + ".bin");
   await host.restart();
-  const low = await host.open("", () => {
-    navigator.storage.estimate = async () => ({ usage: 1, quota: 2 });
-  });
-  assert.match((await state(low, "failed")).failure, /quota/i);
   host.requests.length = 0;
   host.respond = undefined;
-  await state(await host.open(), "confirmed");
+  const resumed = await host.open("", () => { navigator.storage.estimate = async () => ({ usage: 1, quota: 2 }); });
+  await state(resumed, "confirmed");
+  assert.equal(await resumed.evaluate(() => window.loomrealmPwa.getState().progress.reusableBytes), packs[1].size);
+  assert.deepEqual(await resumed.evaluate(() => window.loomrealmPwa.listDownloads()), []);
   assert.deepEqual(host.requests.map(r => r.file), [packPath(packs[0].hash), ...packs.slice(2).map(p => packPath(p.hash))]);
 });
 
@@ -151,14 +158,14 @@ test("bad pack and insufficient quota never replace the confirmed installation",
   host.product = await build(host.root, "game", 2, "broken", { large: true });
   host.requests.length = 0;
   host.respond = (res, bytes) => { bytes[0] ^= 1; res.end(bytes); };
-  assert.match((await state(await host.open(), "failed")).failure, /digest mismatch/);
+  assert.match((await state(await host.open("?lr-update=1"), "failed")).failure, /digest mismatch/);
   assert.equal(host.requests.length, 1);
   host.respond = undefined;
-  const page = await host.open("", () => {
-    navigator.storage.estimate = async () => ({ usage: 1, quota: 2 });
+  const page = await host.open("?lr-update=1", () => {
+    FileSystemWritableFileStream.prototype.write = async () => { throw new DOMException("quota exhausted", "QuotaExceededError"); };
   });
   assert.match((await state(page, "failed")).failure, /quota/i);
-  assert.equal(host.requests.length, 1);
+  assert.equal(host.requests.length, 2);
   assert.equal((await state(await host.open("?lr-local=1"), "local")).installationId, old.installationId);
 });
 
@@ -184,14 +191,10 @@ async function replaceIndex(host, change) {
   const { outputDir, generation } = host.product;
   const data = await index(host);
   change(data);
-  const bytes = Buffer.from(wire(data));
   const path = join(outputDir, "installation-launch.json");
   const launch = JSON.parse(await readFile(path));
-  launch.presentation = data.presentation;
-  launch.index.sha256 = createHash("sha256").update(bytes).digest("hex");
-  launch.index.bytes = bytes.length;
+  launch.index = await writeIndex(outputDir, data);
   launch.bundleId = pwaBundleId(generation, launch.index.sha256);
-  await writeFile(join(outputDir, indexPath), bytes);
   await writeFile(path, wire(launch));
 }
 
@@ -208,7 +211,7 @@ test("correctly hashed indexes with invalid ranges or missing presentation resou
   assert.equal(host.requests.length, 0);
 });
 
-test("plain V2 delivery reuses the verified installation without localStorage", async t => {
+test("plain delivery reuses the verified installation without localStorage", async t => {
   const host = await site(t);
   host.product = await build(host.root, "game", 0, "plain");
   const page = await host.open();
@@ -224,17 +227,18 @@ test("plain V2 delivery reuses the verified installation without localStorage", 
 // Break a published startup Pack. A short file is permanent corruption,
 // while an operational OPFS error must not invalidate a healthy installation.
 test("a truncated startup pack is repaired on the next online launch", async t => {
-  const host = await site(t);
+  const host = await site(t, { persistent: true });
   host.product = await build(host.root, "game", 1, "repair");
   const page = await host.open();
   const old = await state(page, "confirmed");
   const { executables } = await index(host);
-  await page.evaluate(async ([id, name]) => {
+  await page.evaluate(async name => {
     let dir = await navigator.storage.getDirectory();
-    for (const key of ["loomrealm-pwa-v2", "installations", id, "packs"]) dir = await dir.getDirectoryHandle(key);
+    for (const key of ["loomrealm-pwa-v3", "installations"]) dir = await dir.getDirectoryHandle(key);
+    dir = await (await dir.values().next()).value.getDirectoryHandle("packs");
     const writer = await (await dir.getFileHandle(name)).createWritable();
     await writer.close();
-  }, [old.installationId, executables[0].pack + ".bin"]);
+  }, executables[0].pack + ".bin");
   await host.restart();
   const repaired = await state(await host.open(), "confirmed");
   assert.notEqual(repaired.installationId, old.installationId);
@@ -250,7 +254,7 @@ test("a running update cannot block local launch behind installation GC", { time
     host.respond = undefined;
     stalled.resolve(() => res.end(bytes));
   };
-  const update = await host.open();
+  const update = await host.open("?lr-update=1");
   const release = await stalled.promise;
   try {
     const local = await host.open("?lr-local=1");
@@ -262,7 +266,51 @@ test("a running update cannot block local launch behind installation GC", { time
   await state(update, "confirmed");
 });
 
-test("plain updates keep live installations and retire the old root after the last client exits", async t => {
+test("cancelling a tab queued for the same bundle leaves the active writer's checkpoint intact",
+  { timeout: 25000 }, async t => {
+    const host = await site(t);
+    host.product = await build(host.root, "game", 1, "old");
+    const writer = await host.open();
+    await state(writer, "confirmed");
+    const waiter = await host.open();
+    await state(waiter, "local");
+    host.product = await build(host.root, "game", 2, "shared", { large: true });
+    const { bundleId, statistics } = host.product;
+    for (const tab of [writer, waiter]) await tab.evaluate(() => window.loomrealmPwa.checkForUpdate());
+    host.requests.length = 0;
+    const stalled = deferred();
+    host.respond = (res, bytes) => {
+      if (host.requests.length === 2) stalled.resolve(() => res.end(bytes));
+      else res.end(bytes);
+    };
+    const start = page => page.evaluate(() => {
+      window.finished = window.loomrealmPwa.downloadUpdate().then(() => "success", cause => cause.name);
+    });
+    await start(writer);
+    const release = await stalled.promise;
+    try {
+      await start(waiter);
+      await waiter.waitForFunction(async id => {
+        const { held, pending } = await navigator.locks.query();
+        return pending.some(lock => lock.name.endsWith(id) && held.some(owner =>
+          owner.name === lock.name && owner.clientId !== lock.clientId));
+      }, bundleId, { timeout: 5000 });
+      assert.equal(await waiter.evaluate(() => window.loomrealmPwa.cancel()), true);
+      assert.equal(await waiter.evaluate(() => window.finished), "AbortError");
+      assert.equal(await waiter.evaluate(() => window.loomrealmPwa.getState().failure.code), "cancelled");
+      assert.equal(await waiter.evaluate(id => window.loomrealmPwa.discardDownload(id), bundleId), false);
+      assert.deepEqual(await writer.evaluate(() => window.loomrealmPwa.listDownloads()), [bundleId]);
+      assert.equal(host.requests.length, 2);
+    } finally {
+      release();
+    }
+    assert.equal(await writer.evaluate(() => window.finished), "success");
+    assert.equal(await writer.evaluate(() => window.loomrealmPwa.getState().update.status), "downloaded");
+    assert.equal(host.requests.length, statistics.packCount);
+    assert.deepEqual(await writer.evaluate(() => window.loomrealmPwa.listDownloads()), []);
+  });
+
+test("plain updates keep live installations and retire unreferenced packs after the last client exits", async t => {
   const host = await site(t);
   async function open() {
     const page = await host.open();
@@ -271,7 +319,9 @@ test("plain updates keep live installations and retire the old root after the la
   }
   host.product = await build(host.root, "game", 0, "first");
   const first = await open();
+  const firstPacks = (await index(host)).packs;
   host.product = await build(host.root, "game", 0, "next");
+  const previous = (await index(host)).packs;
   const next = await open();
   assert.notEqual(first.id, next.id);
   const manifest = "/game/_lr/v1/games/" + first.id + "/manifest";
@@ -284,12 +334,14 @@ test("plain updates keep live installations and retire the old root after the la
   });
   const current = await open();
   assert.equal(current.id, next.id);
-  await current.page.waitForFunction(async id => {
+  const obsolete = firstPacks.find(p => !previous.some(q => q.hash === p.hash));
+  await current.page.waitForFunction(async name => {
     const root = await navigator.storage.getDirectory();
-    const installs = await (await root.getDirectoryHandle("loomrealm-pwa-v2")).getDirectoryHandle("installations");
-    try { await installs.getDirectoryHandle(id); return false; }
+    const installs = await (await root.getDirectoryHandle("loomrealm-pwa-v3")).getDirectoryHandle("installations");
+    const packs = await (await installs.values().next()).value.getDirectoryHandle("packs");
+    try { await packs.getFileHandle(name); return false; }
     catch (error) { return error.name === "NotFoundError"; }
-  }, first.id, { timeout: 6000 });
+  }, obsolete.hash + ".bin", { timeout: 6000 });
   assert.equal(await current.page.evaluate(async url => (await fetch(url)).status, manifest), 404);
 });
 
@@ -306,12 +358,122 @@ test("an update superseded during a pack stops before its next request", { timeo
     stalled.resolve(() => res.end(bytes));
   };
   host.requests.length = 0;
-  const oldWindow = await host.open();
+  const oldWindow = await host.open("?lr-update=1");
   const release = await stalled.promise;
   host.product = replacement;
-  const latest = await host.open();
+  const latest = await host.open("?lr-update=1");
   release();
   assert.match((await state(oldWindow, "failed")).failure, /Superseded/);
   await state(latest, "confirmed");
   assert.equal(host.requests.filter(r => packs.some(p => packPath(p.hash) === r.file)).length, 1);
+});
+
+async function verifySharedPacks(t, sharedObjects) {
+  const host = await site(t);
+  host.product = await build(host.root, "game", 1, "scale", { sharedObjects });
+  const payloadBytes = sharedObjects * 4 * 1024 ** 2;
+  assert.ok(host.product.statistics.logicalBytes > payloadBytes);
+  assert.ok(host.product.statistics.packBytes < 5 * 1024 ** 2);
+  const page = await host.open();
+  const { installationId } = await state(page, "confirmed");
+  const progress = await page.evaluate(() => window.loomrealmPwa.getState().progress);
+  assert.ok(progress.logicalBytes > payloadBytes);
+  assert.equal(await page.locator("#screen").evaluate(node => node.dataset.large.length), 1200000);
+  assert.equal(progress.verifiedBytes, host.product.statistics.packBytes);
+  assert.equal(host.requests.length, host.product.statistics.packCount);
+  const path = "/game/_lr/v1/games/" + installationId + "/databases/Demo/$db/resources/resource.Shared/" + (sharedObjects - 1) + ".bin";
+  assert.deepEqual(await page.evaluate(async path => {
+    const response = await fetch(path);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return [response.status, bytes.length, bytes.at(-1)];
+  }, path), [200, 4 * 1024 ** 2, 7]);
+}
+
+test("shared objects reuse a verified pack and boot a long module with 41 scripts", t => verifySharedPacks(t, 2));
+
+test("[stability] more than 1 GiB of logical content shares verified packs and boots a long module with 41 scripts",
+  t => verifySharedPacks(t, 257));
+
+test("a different plain launch leaves a partial transfer available for explicit removal", { timeout: 30000 }, async t => {
+  const host = await site(t, { persistent: true });
+  host.product = await build(host.root, "game", 0, "first", { large: true });
+  const partial = host.product.bundleId;
+  const paused = deferred();
+  host.respond = (res, bytes) => {
+    if (host.requests.length === 2) return paused.resolve();
+    res.end(bytes);
+  };
+  const page = await host.open();
+  await paused.promise;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await host.restart();
+  host.respond = undefined;
+  host.product = await build(host.root, "game", 0, "second");
+  const current = await host.open();
+  await current.waitForSelector("#screen", { state: "attached" });
+  assert.deepEqual(await current.evaluate(() => window.loomrealmPwa.listDownloads()), [partial]);
+  await current.evaluate(id => window.loomrealmPwa.discardDownload(id), partial);
+  assert.deepEqual(await current.evaluate(() => window.loomrealmPwa.listDownloads()), []);
+  await current.reload();
+  await current.waitForSelector("#screen", { state: "attached" });
+});
+
+test("update consent is bound to the offered release and a failed trial can be retried explicitly", async t => {
+  const host = await site(t);
+  host.product = await build(host.root, "game", 1, "stable");
+  const a = await host.open();
+  await state(a, "confirmed");
+  host.product = await build(host.root, "game", 2, "old-offer");
+  host.files.length = 0;
+  const b = await host.open();
+  await state(b, "local");
+  assert.ok(!host.files.includes("installation-launch.json"), "local navigation does not contact the update server");
+  await a.evaluate(() => window.loomrealmPwa.checkForUpdate());
+  host.product = await build(host.root, "game", 3, "current-offer");
+  await b.evaluate(() => window.loomrealmPwa.checkForUpdate());
+  host.files.length = 0;
+  assert.equal(await a.evaluate(async () => {
+    const api = window.loomrealmPwa;
+    try { await api.downloadUpdate(); } catch { return api.getState().failure.code; }
+  }), "superseded");
+  assert.ok(!host.files.includes("index.html"), "an obsolete click cannot stage a different release");
+  await b.evaluate(() => window.loomrealmPwa.downloadUpdate());
+  await b.evaluate(async () => {
+    const key = (await caches.keys()).find(name => name.includes("/3/"));
+    await caches.delete(key);
+    await window.loomrealmPwa.checkForUpdate();
+  });
+  assert.equal(await b.evaluate(() => window.loomrealmPwa.getState().update.status), "available");
+  await b.evaluate(() => window.loomrealmPwa.downloadUpdate());
+  // Let the real activation navigation begin, then interrupt its Worker bootstrap.
+  await b.addInitScript(() => {
+    window.addEventListener("loomrealm-pwa-ready", () => { window.Worker = class { constructor() { throw Error("trial interrupted"); } }; });
+  });
+  await b.evaluate(() => window.loomrealmPwa.activateUpdate());
+  await state(b, "failed");
+  await state(await host.open(), "local");
+  const retry = await host.open("?lr-trial=1");
+  await state(retry, "confirmed");
+  assert.equal(await retry.locator("#screen").getAttribute("data-title"), "current-offer");
+});
+
+test("the same payload can move from interrupted plain delivery to a sealed product", { timeout: 30000 }, async t => {
+  const host = await site(t, { persistent: true });
+  host.product = await build(host.root, "game", 0, "same", { large: true, serialized: true });
+  const bundle = host.product.bundleId;
+  const paused = deferred();
+  host.respond = (res, bytes) => {
+    if (host.requests.length === 2) return paused.resolve();
+    res.end(bytes);
+  };
+  const page = await host.open();
+  await paused.promise;
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  await host.restart();
+  host.respond = undefined;
+  host.product = await build(host.root, "game", 1, "same", { large: true });
+  assert.equal(host.product.bundleId, bundle);
+  const installed = await host.open();
+  await state(installed, "confirmed");
+  assert.deepEqual(await installed.evaluate(() => window.loomrealmPwa.listDownloads()), []);
 });

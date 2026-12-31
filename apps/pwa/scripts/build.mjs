@@ -8,7 +8,7 @@ const sourceRoot = join(root, "src");
 const output = join(root, "dist");
 const qualification = process.argv.includes("--qualification");
 const entries = Object.freeze([
-  { input: join(sourceRoot, qualification ? "qualification-window-entry.ts" : "window-entry.ts"), output: "window.js" },
+  { input: join(root, "..", "..", "examples", "pwa-demo", qualification ? "qualification-window-entry.ts" : "window-entry.ts"), output: "window.js" },
   { input: join(sourceRoot, "session-worker-entry.ts"), output: "session-worker.js" },
   { input: join(sourceRoot, "worker-runner-entry.ts"), output: "worker-runner.js" },
   { input: join(sourceRoot, "service-worker.ts"), output: "service-worker.js" },

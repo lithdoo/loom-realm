@@ -1,3 +1,4 @@
+import { utf8ByteLength } from "./limits.js";
 import { JsonTextSyntaxError, WireValidationError } from "./errors.js";
 import type { JsonValue } from "./json-value.js";
 
@@ -16,7 +17,7 @@ interface LeaveTask {
   readonly value: object;
 }
 
-type SerializationTask = ValueTask | TextTask | LeaveTask;
+type SerializationTask = ValueTask | TextTask | LeaveTask | { kind: "key"; key: string };
 type JsonStringVisitor = (value: string) => void;
 
 function invalid(message: string): never {
@@ -30,7 +31,7 @@ function arrayIndex(key: string): number | null {
   return String(index) === key ? index : null;
 }
 
-function assertParsedWireValues(value: JsonValue, visitString?: JsonStringVisitor): void {
+export function assertParsedWireValues(value: JsonValue, visitString?: JsonStringVisitor): void {
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -76,8 +77,27 @@ function primitiveText(value: null | boolean | number | string): string {
   return JSON.stringify(value) as string;
 }
 
-export function stringifyJson(value: JsonValue, visitString?: JsonStringVisitor): string {
-  const output: string[] = [];
+// An escaped scalar can be several times larger than its in-memory value.
+// Emit the escaped text incrementally and never split a surrogate pair.
+function* stringTokens(value: string): Generator<string> {
+  const span = 64 * 1024;
+  if (value.length <= span) {
+    yield primitiveText(value);
+    return;
+  }
+  yield '"';
+  let start = 0;
+  while (start < value.length) {
+    let end = Math.min(start + span, value.length);
+    const last = value.charCodeAt(end - 1);
+    if (end < value.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield primitiveText(value.slice(start, end)).slice(1, -1);
+    start = end;
+  }
+  yield '"';
+}
+
+export function* jsonTokens(value: JsonValue, visitString?: JsonStringVisitor): Generator<string> {
   const active = new WeakSet<object>();
   const stack: SerializationTask[] = [{ kind: "value", value }];
 
@@ -85,7 +105,12 @@ export function stringifyJson(value: JsonValue, visitString?: JsonStringVisitor)
     const task = stack.pop();
     if (task === undefined) break;
     if (task.kind === "text") {
-      output.push(task.text);
+      yield task.text;
+      continue;
+    }
+    if (task.kind === "key") {
+      yield* stringTokens(task.key);
+      yield ":";
       continue;
     }
     if (task.kind === "leave") {
@@ -96,16 +121,16 @@ export function stringifyJson(value: JsonValue, visitString?: JsonStringVisitor)
     const current = task.value;
     if (typeof current === "string") {
       visitString?.(current);
-      output.push(primitiveText(current));
+      yield* stringTokens(current);
       continue;
     }
     if (current === null || typeof current === "boolean") {
-      output.push(primitiveText(current));
+      yield primitiveText(current);
       continue;
     }
     if (typeof current === "number") {
       if (!Number.isFinite(current)) invalid("Expected a finite number");
-      output.push(primitiveText(current));
+      yield primitiveText(current);
       continue;
     }
     if (typeof current !== "object") invalid("Expected a JSON value");
@@ -171,11 +196,19 @@ export function stringifyJson(value: JsonValue, visitString?: JsonStringVisitor)
       const member = members[index];
       if (member === undefined) continue;
       stack.push({ kind: "value", value: member.value });
-      stack.push({ kind: "text", text: `${JSON.stringify(member.key)}:` });
+      stack.push({ kind: "key", key: member.key });
       if (index > 0) stack.push({ kind: "text", text: "," });
     }
     stack.push({ kind: "text", text: "{" });
   }
+}
 
-  return output.join("");
+export function stringifyJson(value: JsonValue, visitString?: JsonStringVisitor): string {
+  return Array.from(jsonTokens(value, visitString)).join("");
+}
+
+export function jsonByteLength(value: JsonValue): number {
+  let bytes = 0;
+  for (const token of jsonTokens(value)) bytes += utf8ByteLength(token);
+  return bytes;
 }

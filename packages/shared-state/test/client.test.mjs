@@ -1,3 +1,4 @@
+import { eventLog } from "../fixtures/event-log.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -112,15 +113,40 @@ test("old subscriptions terminal on binding loss and fresh subscribe gets a fres
   const authority = createSharedStateAuthority(prepareSharedStateDefinition([]));
   const first = createInMemorySharedStateBinding(authority);
   const client = createSharedStateClient(first);
-  const oldEvents = [];
-  await client.subscribe([target], (event) => oldEvents.push(event));
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  const old = eventLog();
+  await client.subscribe([target], old.record);
+  await old.waitFor(() => old.events[0]?.type === "baseline", "original baseline");
   first.close();
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(oldEvents.at(-1).reason, "binding-terminal");
+  await old.waitFor(() => old.events.at(-1)?.type === "terminal", "old subscription termination");
+  assert.equal(old.events.at(-1).reason, "binding-terminal");
   client.attach(createInMemorySharedStateBinding(authority));
-  const freshEvents = [];
-  await client.subscribe([target], (event) => freshEvents.push(event));
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(freshEvents.map((event) => event.type), ["baseline"]);
+  const fresh = eventLog();
+  await client.subscribe([target], fresh.record);
+  await fresh.waitFor(() => fresh.events.length === 1, "new baseline");
+  assert.deepEqual(fresh.events.map((event) => event.type), ["baseline"]);
+});
+
+test("binding loss fences stalled calls without transport cooperation and closes late handles", async () => {
+  const never = new Promise(() => {});
+  const subscription = deferred();
+  const terminal = deferred();
+  const client = createSharedStateClient({
+    read: () => never, readInitial: () => never, list: () => never, scan: () => never,
+    commit: () => ({ dispatched: Promise.resolve(), result: never }),
+    subscribe: () => subscription.promise,
+    terminal: terminal.promise, close() {},
+  });
+  const read = client.read([target]);
+  const commit = client.commit(transaction);
+  const subscribing = client.subscribe([target], () => {});
+  terminal.resolve();
+  await Promise.all([
+    assert.rejects(read, fails("BINDING_UNAVAILABLE")),
+    assert.rejects(commit, fails("OUTCOME_UNKNOWN")),
+    assert.rejects(subscribing, fails("BINDING_UNAVAILABLE")),
+  ]);
+  let closed = 0;
+  subscription.resolve({ close() { closed++; } });
+  await Promise.resolve();
+  assert.equal(closed, 1);
 });

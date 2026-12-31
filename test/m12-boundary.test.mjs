@@ -1,3 +1,4 @@
+import { testPlan } from "../scripts/ci/test-plan.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -92,12 +93,16 @@ test("Renderer keeps ResourceClient off root and version-safe in its integration
 test("Content qualification stays explicit while Node 20 compatibility is centralized", async () => {
   const runner = await text("scripts/ci/run-capability.mjs");
   const workflow = await text(".github/workflows/ci.yml");
-  assert.match(runner, /content\(\) \{[\s\S]*test:fixtures[\s\S]*test\/m12-boundary\.test\.mjs[\s\S]*@loomrealm\/fsdb-http/);
+  const plan = await testPlan(["content"]);
+  assert.ok(plan.tests.includes("test/m12-boundary.test.mjs"));
+  assert.ok(plan.tests.some(file => file.startsWith("tools/fixtures/")));
+  assert.ok(plan.packs.includes("@loomrealm/fsdb-http"));
+  assert.ok(plan.packs.includes("@loomrealm/fsdb"));
   assert.doesNotMatch(runner, /npm\("run", "test:m12/);
   assert.match(workflow, /name: Node 20 compatibility/);
   assert.match(workflow, /node-version: 20/);
   assert.match(workflow, /name: Linux \/ Node 24/);
-  assert.match(workflow, /run-capability\.mjs content/);
+  assert.match(workflow, /run-capability\.mjs .*needs\.impact\.outputs\.content.*\x27content\x27/);
 });
 
 test("M12 does not introduce forbidden generic storage or Content framework packages", async () => {

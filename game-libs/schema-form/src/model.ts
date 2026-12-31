@@ -61,6 +61,8 @@ export interface SchemaFormRequestV1 {
   readonly schema: SchemaFormV1;
   readonly initialValue?: SchemaFormDataV1;
   readonly cancelable?: boolean;
+  readonly zIndex?: number;
+  readonly className?: string;
   readonly onSubmit?: (
     value: SchemaFormDataV1,
     control: SchemaFormSubmitControlV1,
@@ -138,7 +140,6 @@ export type SchemaFormPresentationValuesV1 =
 export type SchemaFormErrorCode =
   | "SCHEMA_FORM_INVALID_SCHEMA"
   | "SCHEMA_FORM_INVALID_INITIAL_VALUE"
-  | "SCHEMA_FORM_ALREADY_OPEN"
   | "SCHEMA_FORM_VALIDATOR_FAILED"
   | "SCHEMA_FORM_INVALID_VALIDATOR_RESULT";
 

@@ -1,15 +1,13 @@
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { SubsystemDataBinding, SubsystemDataBindingResult } from "@loomrealm/platform-ports";
+import { createFramedCarrier } from "@loomrealm/wire";
 import WebSocket from "ws";
 import {
   isHostToRunnerDataMessage,
   type HostToRunnerDataMessage,
   type RunnerToHostDataMessage,
 } from "../data-provisioning.js";
-import { createWebSocketCarrier } from "../websocket-carrier.js";
-
-const MAX_UNDELIVERED_MESSAGES = 64;
-const MAX_UNDELIVERED_BYTES = 1_048_576;
+import { createWebSocketCarrier, MAX_WEBSOCKET_FRAME_BYTES } from "../websocket-carrier.js";
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -71,7 +69,7 @@ function send(ipc: RunnerDataProvisioningIpc, message: RunnerToHostDataMessage):
 function connect(endpoint: string, signal: AbortSignal): Promise<MessageCarrier> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(endpoint);
+    const socket = new WebSocket(endpoint, { maxPayload: MAX_WEBSOCKET_FRAME_BYTES });
     let settled = false;
     const fail = (reason: unknown) => {
       if (settled) return;
@@ -86,10 +84,7 @@ function connect(endpoint: string, signal: AbortSignal): Promise<MessageCarrier>
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", abort);
-      resolve(createWebSocketCarrier(socket, {
-        maxBufferedMessages: MAX_UNDELIVERED_MESSAGES,
-        maxBufferedBytes: MAX_UNDELIVERED_BYTES,
-      }));
+      resolve(createFramedCarrier(createWebSocketCarrier(socket)));
     });
     socket.once("error", fail);
   });

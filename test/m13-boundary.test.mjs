@@ -1,3 +1,4 @@
+import { testPlan } from "../scripts/ci/test-plan.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -67,10 +68,14 @@ test("Web Presentation capability preserves Chromium, boundary, pack and Node 20
   const runner = await text("scripts/ci/run-capability.mjs");
   const workflow = await text(".github/workflows/ci.yml");
   assert.equal(monorepo.devDependencies.playwright, "1.63.0");
-  assert.match(runner, /presentation\(\) \{[\s\S]*build:desktop-stack[\s\S]*web-presentation-v2\/qualification\.test\.mjs[\s\S]*test\/m13-boundary\.test\.mjs[\s\S]*@loomrealm\/renderer/);
+  const plan = await testPlan(["presentation"]);
+  assert.ok(plan.builds.includes("apps/desktop"));
+  assert.ok(plan.tests.includes("test/web-presentation-v2/qualification.test.mjs"));
+  assert.ok(plan.tests.includes("test/m13-boundary.test.mjs"));
+  assert.ok(plan.packs.includes("@loomrealm/renderer"));
   assert.doesNotMatch(runner, /npm\("run", "test:m13/);
   assert.match(workflow, /name: Browser \/ Node 24/);
   assert.match(workflow, /playwright install --with-deps chromium/);
-  assert.match(workflow, /run-capability\.mjs presentation/);
+  assert.match(workflow, /needs\.impact\.outputs\.presentation.*\x27presentation\x27/);
   assert.match(workflow, /name: Node 20 compatibility/);
 });

@@ -1,4 +1,5 @@
-import { bucketNumber, findContent, restoreContent, splitContent, validBucket, type ContentBucket, type ContentKey } from "./content-buckets.js";
+import { pwaPath } from "./base-path.js";
+import { bucketHash, bucketNumber, findContent, restoreContent, splitContent, validBucket, type ContentBucket, type ContentKey } from "./content-buckets.js";
 import type { PwaExecutableIndexEntryV1 } from "@loomrealm/game-launcher-pwa";
 
 export type PwaInstallationState = "staging" | "complete" | "invalid";
@@ -23,8 +24,10 @@ export type StoredContentIndexEntry =
 export interface StoredExecutableIndexEntry extends PwaExecutableIndexEntryV1, StoredObjectRef {}
 
 export interface InstallationMetadata {
-  readonly resume?: { scope: string; bundleId: string };
-  readonly sourceV2?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
+  readonly owner: string;
+  readonly packHashes?: readonly string[];
+  readonly resume?: { scope: string; bundleId: string; transferId: string };
+  readonly source?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
   readonly installationId: string;
   readonly generation: string;
   readonly state: PwaInstallationState;
@@ -34,10 +37,12 @@ export interface InstallationMetadata {
 }
 
 interface StoredMetadata extends InstallationMetadata {
-  readonly bucketSizes: Uint16Array;
+  readonly bucketSizes: Float64Array;
+  readonly bucketHashes: readonly string[];
 }
 
 interface LaunchData {
+  readonly presentation: unknown;
   readonly gameEntryText: string;
   readonly launchManifestText: string;
   readonly gameEntry: StoredObjectRef;
@@ -49,7 +54,7 @@ export interface PwaInstallationRecord extends InstallationMetadata, LaunchData 
   readonly contentIndex: readonly StoredContentIndexEntry[];
 }
 
-export const INSTALLATION_DATABASE = "loomrealm-pwa-installations-v3";
+export const INSTALLATION_DATABASE = "loomrealm-pwa-installations-v4";
 const STORE = "installations";
 const LAUNCH = "launch";
 const CONTENT = "content";
@@ -65,7 +70,7 @@ function request<T>(value: IDBRequest<T>): Promise<T> {
 async function database(): Promise<IDBDatabase> {
   const opened = indexedDB.open(INSTALLATION_DATABASE, 1);
   opened.addEventListener("upgradeneeded", () => {
-    opened.result.createObjectStore(STORE, { keyPath: "installationId" });
+    opened.result.createObjectStore(STORE, { keyPath: "installationId" }).createIndex("owner", "owner");
     opened.result.createObjectStore(LAUNCH);
     opened.result.createObjectStore(CONTENT);
   });
@@ -103,7 +108,8 @@ async function access<T>(stores: string[], mode: IDBTransactionMode, action: (tx
 }
 
 function metadata(tx: IDBTransaction, id: string): Promise<StoredMetadata | undefined> {
-  return request(tx.objectStore(STORE).get(id));
+  return request<StoredMetadata | undefined>(tx.objectStore(STORE).get(id))
+    .then(info => info?.owner === pwaPath("/") ? info : undefined);
 }
 
 function contentRange(id: string): IDBKeyRange {
@@ -134,7 +140,7 @@ export async function openInstallationReader() {
       });
       if (installation?.state !== "complete") return { installation, entries: null };
       for (const [number, bucket] of buckets) {
-        if (!validBucket(installation.bucketSizes, number, bucket)) return { installation, entries: null };
+        if (!validBucket(installation.bucketSizes, number, bucket) || (bucket && bucketHash(bucket) !== installation.bucketHashes[number])) return { installation, entries: null };
       }
       return { installation, entries: keys.map((key, i) => findContent(buckets.get(numbers[i]!), key)) };
     },
@@ -147,13 +153,13 @@ export function getInstallationMetadata(id: string): Promise<InstallationMetadat
 }
 
 export function listInstallations(): Promise<readonly InstallationMetadata[]> {
-  return access([STORE], "readonly", tx => request(tx.objectStore(STORE).getAll()));
+  return access([STORE], "readonly", tx => request(tx.objectStore(STORE).index("owner").getAll(pwaPath("/"))));
 }
 
 export function latestInstallation(records: readonly InstallationMetadata[], scope: string, appId: string | null) {
   let newest: InstallationMetadata | undefined;
   for (const record of records) {
-    if (record.state === "complete" && record.sourceV2?.scope === scope && record.sourceV2.appId === appId &&
+    if (record.state === "complete" && record.source?.scope === scope && record.source.appId === appId &&
         (!newest || record.createdAt > newest.createdAt)) newest = record;
   }
   return newest;
@@ -186,23 +192,24 @@ export async function getInstallation(id: string): Promise<PwaInstallationRecord
 
 export async function stageInstallation(record: InstallationMetadata): Promise<void> {
   if (record.state !== "staging") throw new TypeError("Expected staging installation");
-  await access([STORE], "readwrite", tx => { tx.objectStore(STORE).add(record); });
+  await navigator.locks.request("lr-pins:" + record.rootId, () =>
+    access([STORE], "readwrite", tx => { tx.objectStore(STORE).add(record); }));
 }
 
 /** Metadata, launch data and every bucket become visible in one commit. */
-export async function publishInstallation(record: PwaInstallationRecord): Promise<void> {
+export async function publishInstallation(record: PwaInstallationRecord, layout = splitContent(record.contentIndex)): Promise<void> {
   if (record.state !== "complete") throw new TypeError("Only complete installations can be published");
-  const { gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex, contentIndex, ...info } = record;
-  const { buckets, sizes } = splitContent(contentIndex);
+  const { presentation, gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex, contentIndex, ...info } = record;
+  const { buckets, sizes, hashes } = layout;
   await access(ALL, "readwrite", async tx => {
     const current = await metadata(tx, info.installationId);
     if (current?.state !== "staging" || current.rootId !== info.rootId || current.generation !== info.generation) {
       throw new Error("Installation staging ownership changed");
     }
-    tx.objectStore(LAUNCH).add({ gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex }, info.installationId);
+    tx.objectStore(LAUNCH).add({ presentation, gameEntryText, launchManifestText, gameEntry, launchManifest, executableIndex }, info.installationId);
     const store = tx.objectStore(CONTENT);
     for (const [number, bucket] of buckets) store.add(bucket, [info.installationId, number]);
-    tx.objectStore(STORE).put({ ...info, bucketSizes: sizes });
+    tx.objectStore(STORE).put({ ...info, bucketSizes: sizes, bucketHashes: hashes });
   });
 }
 
@@ -222,7 +229,9 @@ export function retireInstallation(
 }
 
 export async function discardInstallation(record: InstallationMetadata) {
+  if (record.owner !== pwaPath("/")) throw Error("Installation belongs to another scope");
   if (record.state !== "invalid" && !await retireInstallation(record, record.state)) return;
+  if (record.rootId.startsWith("pool-")) return releasePacks(record);
   await removeInstallationObjects(record.rootId);
   await removeInstallationRecord(record);
 }
@@ -249,7 +258,7 @@ async function storageRoot(): Promise<FileSystemDirectoryHandle> {
 
 async function installationDirectory(rootId: string, create: boolean): Promise<FileSystemDirectoryHandle> {
   const root = await storageRoot();
-  const product = await root.getDirectoryHandle("loomrealm-pwa-v2", { create });
+  const product = await root.getDirectoryHandle("loomrealm-pwa-v3", { create });
   const installs = await product.getDirectoryHandle("installations", { create });
   return installs.getDirectoryHandle(rootId, { create });
 }
@@ -265,13 +274,17 @@ export async function objectsDirectory(rootId: string, create = false) {
 }
 
 export async function readInstallationObject(rootId: string, ref: StoredObjectRef) {
+  return new Uint8Array(await (await readInstallationBlob(rootId, ref)).arrayBuffer());
+}
+
+export async function readInstallationBlob(rootId: string, ref: StoredObjectRef) {
   return readObject(await objectsDirectory(rootId), ref);
 }
 
 /** For SW Content only, after checking publication. Never cache files or bytes. */
 export function createContentObjectReader() {
   const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
-  return async (rootId: string, ref: StoredObjectRef): Promise<Uint8Array<ArrayBuffer>> => {
+  return async (rootId: string, ref: StoredObjectRef): Promise<Blob> => {
     const directory = directories.get(rootId) ?? objectsDirectory(rootId);
     directories.delete(rootId);
     directories.set(rootId, directory);
@@ -297,17 +310,42 @@ async function readObject(objects: FileSystemDirectoryHandle, ref: StoredObjectR
   const file = await handle.getFile();
   const end = ref.offset + ref.size;
   if (!Number.isSafeInteger(ref.offset) || ref.offset < 0 || !Number.isSafeInteger(ref.size) ||
-      ref.size < 0 || end > file.size) throw new InvalidStoredObject("Invalid PWA object range");
-  return new Uint8Array(await file.slice(ref.offset, end).arrayBuffer());
+      ref.size < 0 || !Number.isSafeInteger(end) || end > file.size) throw new InvalidStoredObject("Invalid PWA object range");
+  return file.slice(ref.offset, end);
 }
 
 async function removeInstallationObjects(rootId: string): Promise<void> {
   try {
     const root = await storageRoot();
-    const product = await root.getDirectoryHandle("loomrealm-pwa-v2", { create: false });
+    const product = await root.getDirectoryHandle("loomrealm-pwa-v3", { create: false });
     const installs = await product.getDirectoryHandle("installations", { create: false });
     await installs.removeEntry(rootId, { recursive: true });
   } catch (cause) {
     if (!(cause instanceof DOMException) || cause.name !== "NotFoundError") throw cause;
   }
+}
+
+// The pool lock serializes pinning with releasing references. The staging row
+// pins every expected digest, including objects still being transferred.
+async function releasePacks(record: InstallationMetadata) {
+  if (record.owner !== pwaPath("/") || !/^pool-[0-9a-f]{64}$/.test(record.rootId)) throw Error("Unexpected pack owner");
+  await navigator.locks.request("lr-pins:" + record.rootId, async () => {
+    const referenced = new Set<string>();
+    for (const row of await listInstallations()) {
+      if (row.rootId !== record.rootId || row.installationId === record.installationId) continue;
+      for (const hash of row.packHashes ?? []) referenced.add(hash);
+    }
+    try {
+      const directory = await objectsDirectory(record.rootId);
+      for (const hash of record.packHashes ?? []) {
+        if (referenced.has(hash)) continue;
+        try { await directory.removeEntry(packName(hash)); }
+        catch (error) { if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error; }
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+    }
+    // The next release must see this row unpinned, even if both writers failed together.
+    await removeInstallationRecord(record);
+  });
 }

@@ -1,3 +1,4 @@
+import { changedScopes, discoverTests, testPlan } from "../scripts/ci/test-plan.mjs";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
@@ -68,17 +69,18 @@ test("daily CI has one fail-closed summary and no Map or Battle product lane", a
   assert.match(ci, /name: CI \/ summary/);
   assert.match(ci, /require_success "\$LINUX_REQUIRED" "\$LINUX_RESULT"/);
   assert.match(ci, /require_success "\$BROWSER_REQUIRED" "\$BROWSER_RESULT"/);
-  assert.match(ci, /name: RPG Dialogue closed-loop qualification[\s\S]*run-capability\.mjs rpg-dialogue/);
+  assert.match(ci, /needs\.impact\.outputs\.dialogue.*\x27dialogue\x27/);
   for (const source of [ci, runner, manifest]) {
     assert.doesNotMatch(source, /@loomrealm-game\/(?:map|battle|tile-presentation)/);
     assert.doesNotMatch(source, /run-capability\.mjs (?:map|battle)/);
   }
-  assert.match(runner, /await runTestTrees\(\.\.\.REGRESSION_TEST_DIRS\)/);
-  assert.match(runner, /npm\("test", "-w", "@loomrealm-example\/minimal-consumer"\)/);
-  assert.match(runner, /test\/repository-governance\.test\.mjs/);
-  assert.match(runner, /shell: false/);
-  assert.match(runner, /bundledCorepackCli/);
-  assert.match(runner, /\[bundledCorepackCli, "npm", \.\.\.args\]/);
+  const plan = await testPlan(["core"]);
+  assert.ok(plan.minimal);
+  assert.ok(plan.tests.includes("test/repository-governance.test.mjs"));
+  assert.match(runner, /node\("examples\/minimal-consumer\/index\.mjs"\)/);
+  const execution = await read("scripts/release/workspace-packages.mjs");
+  assert.match(execution, /shell: false/);
+  assert.match(runner, /node\(corepackCli, "npm", \.\.\.args\)/);
   assert.doesNotMatch(ci, /--no-sandbox|ELECTRON_DISABLE_SANDBOX/);
 });
 
@@ -92,4 +94,57 @@ test("full qualification remains framework-only", async () => {
   assert.doesNotMatch(workflow, /exact_essentials|OFFICIAL_ARCHIVE_IDENTITY|map-build/);
   assert.doesNotMatch(workflow, /@loomrealm-game\/(?:map|battle|tile-presentation)/);
   assert.doesNotMatch(workflow, /--no-sandbox|ELECTRON_DISABLE_SANDBOX/);
+});
+
+test("regression discovers every workspace, contract and fixture test exactly once", async () => {
+  const { discoverWorkspaces, internalDependencies } = await import("../scripts/release/workspace-packages.mjs");
+  const workspaces = await discoverWorkspaces();
+  const byName = new Map(workspaces.map(w => [w.name, w]));
+  const expected = [...await discoverTests("test"), ...await discoverTests("tools/fixtures")];
+  const full = await testPlan(["regression"]);
+  assert.ok(full.minimal);
+  for (const w of workspaces) {
+    if (!w.manifest.scripts?.build) continue;
+    const index = full.builds.indexOf(w.relativeDirectory);
+    assert.ok(index >= 0, w.name);
+    for (const name of internalDependencies(w, byName)) {
+      const dependency = full.builds.indexOf(byName.get(name).relativeDirectory);
+      assert.ok(dependency >= 0 && dependency < index, name + " before " + w.name);
+    }
+    expected.push(...await discoverTests(w.relativeDirectory + "/test"));
+  }
+  assert.equal(new Set(full.builds).size, full.builds.length);
+  assert.deepEqual([...full.tests, ...full.e2e].sort(), expected.sort());
+  assert.ok(full.tests.includes("apps/pwa/test/frame-targeted-presentation.test.mjs"));
+  assert.ok(full.e2e.every(file => file.includes(".e2e.test.")));
+  assert.ok(full.tests.every(file => !file.includes(".e2e.test.")));
+  const union = await testPlan(["regression", "core", "pwa", "session-events", "pwa-unit", "stability"]);
+  assert.deepEqual(union, full);
+  const linux = await testPlan(["full-linux"]);
+  const desktop = await testPlan(["desktop"]);
+  assert.ok(linux.release);
+  assert.ok(!linux.tests.includes("test/m15-boundary.test.mjs"));
+  assert.deepEqual([...new Set([...linux.tests, ...linux.e2e, ...desktop.tests])].sort(), expected);
+});
+
+test("explicit scopes, change routing and stability selection never silently run an empty suite", async () => {
+  assert.deepEqual(changedScopes(["doc/guide.md"]), ["docs"]);
+  assert.deepEqual(changedScopes(["apps/pwa/src/installer.ts"]), ["pwa"]);
+  for (const paths of [[], ["unknown.file"], ["packages/fsdb/src/example.ts"]]) {
+    const scopes = changedScopes(paths);
+    for (const name of ["core", "content", "presentation", "pwa", "dialogue", "schema-form", "desktop"]) {
+      assert.ok(scopes.includes(name), name);
+    }
+  }
+  const stress = await testPlan(["stability"]);
+  assert.ok(stress.stressTests.includes("apps/pwa/test/provisioning-bridges.test.mjs"));
+  assert.ok(stress.stressE2e.includes("apps/pwa/test/bundle-download.e2e.test.mjs"));
+  assert.equal(stress.tests.length + stress.e2e.length, 0);
+  const unit = await testPlan(["pwa-unit", "stability"]);
+  assert.ok(unit.tests.includes("apps/pwa/test/provisioning-bridges.test.mjs"));
+  assert.deepEqual(unit.stressTests, []);
+  assert.deepEqual(unit.stressE2e, stress.stressE2e);
+  assert.equal((await testPlan(["pwa"], { quick: true })).filter, "quick");
+  await assert.rejects(testPlan(["not-a-scope"]), /Unknown/);
+  await assert.rejects(testPlan([]), /at least one/);
 });

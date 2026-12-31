@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
 import { createMemoryCarrierPair } from "@loomrealm/foundation/testing";
 import {
   createInMemorySessionEventBinding,
@@ -10,7 +11,76 @@ import {
   serveSessionEventCarrier,
 } from "../dist/index.js";
 
-const turn = () => new Promise((resolve) => setTimeout(resolve, 20));
+function deliveryLog(count) {
+  const seen = [];
+  let resolve;
+  const delivered = new Promise((done) => { resolve = done; });
+  return {
+    seen,
+    delivered,
+    record(event) {
+      seen.push(event);
+      if (seen.length === count) resolve();
+    },
+  };
+}
+
+test("a publish result accepted before close preserves its definitive outcome", async () => {
+  const pair = createMemoryCarrierPair();
+  const binding = createSessionEventCarrierBinding(pair.right);
+  const client = createSessionEventClient(binding);
+  const published = client.publish("x", "final", null);
+  const request = JSON.parse((await pair.left.messages()[Symbol.asyncIterator]().next()).value);
+  await pair.left.send(JSON.stringify(ok(request)));
+  await pair.left.close();
+  await published;
+  await binding.terminal;
+});
+
+test("a native MessagePort disconnect interrupts a publication awaiting a fragment ACK", async (t) => {
+  const { port1, port2 } = new MessageChannel();
+  const raw = createSessionEventMessagePortCarrier(port1);
+  t.after(() => raw.close());
+  const binding = createSessionEventCarrierBinding(raw);
+  port2.once("message", () => port2.close());
+  const operation = binding.publish("data", "item", "x".repeat(300_000));
+  await Promise.all([assert.rejects(operation.dispatched), assert.rejects(operation.result)]);
+  assert.equal((await raw.closed).kind, "lost");
+});
+
+test("burst admission keeps correlated publications in FIFO order across the old cutoff", async (t) => {
+  const pair = createMemoryCarrierPair();
+  const hub = createSessionEventHub();
+  const server = serveSessionEventCarrier(createInMemorySessionEventBinding(hub, "owner"), pair.left);
+  t.after(() => server.close());
+  const client = createSessionEventClient(createSessionEventCarrierBinding(pair.right));
+  await Promise.all(Array.from({ length: 257 }, (_, index) => client.publish("x", "item", index)));
+  await client.publish("x", "after", null);
+});
+
+test("an idle subscription admits a single event larger than its waiting backlog", async (t) => {
+  const pair = createMemoryCarrierPair();
+  const server = serveSessionEventCarrier(
+    createInMemorySessionEventBinding(createSessionEventHub(), "owner".repeat(300)), pair.left,
+  );
+  t.after(() => server.close());
+  const client = createSessionEventClient(createSessionEventCarrierBinding(pair.right));
+  const channel = "c".repeat(257);
+  const name = "x".repeat(129);
+  let received;
+  const result = new Promise((resolve) => { received = resolve; });
+  const subscription = await client.subscribe([channel], received);
+  let payload = "界".repeat(3 * 1024 * 1024);
+  for (let i = 0; i < 8000; i++) payload = [payload];
+  await client.publish(channel, name, payload);
+  const event = await result;
+  assert.equal(event.type, name);
+  assert.equal(event.source.subsystemKey, "owner".repeat(300));
+  let value = event.payload;
+  for (let i = 0; i < 8000; i++) value = value[0];
+  assert.equal(value.length, 3 * 1024 * 1024);
+  subscription.close();
+});
 
 function createControllableCarrier() {
   const inbound = [];
@@ -117,6 +187,30 @@ async function establish(control, binding, outboundIndex, listener) {
   return { subscription: await pending, subscriptionId, nextIndex: outboundIndex + 1 };
 }
 
+test("mass close retires one handle per ACK without interrupting a healthy subscription", async (t) => {
+  const control = createControllableCarrier();
+  const binding = createSessionEventCarrierBinding(control.carrier);
+  t.after(() => binding.close());
+  const log = deliveryLog(2);
+  const healthy = await establish(control, binding, 0, (event) => log.record(event.type));
+  const others = [];
+  for (let i = 1; i <= 257; i++) others.push(await establish(control, binding, i, () => {}));
+  for (const { subscription } of others) subscription.close();
+  await control.nextOutbound(258);
+  await turn();
+  assert.equal(control.outbound.length, 259);
+  control.inject(remoteEvent(healthy.subscriptionId, "during"));
+  for (const [index, { subscriptionId }] of others.entries()) {
+    const request = await control.nextOutbound(258 + index);
+    assert.equal(request.method, "unsubscribe");
+    assert.equal(request.params.subscriptionId, subscriptionId);
+    control.inject(ok(request));
+  }
+  control.inject(remoteEvent(healthy.subscriptionId, "after"));
+  await log.delivered;
+  assert.deepEqual(log.seen, ["during", "after"]);
+});
+
 test("MessagePort remote binding preserves routing, source, detachment, and terminal evidence", async () => {
   const hub = createSessionEventHub();
   const pairA = new MessageChannel();
@@ -131,12 +225,12 @@ test("MessagePort remote binding preserves routing, source, detachment, and term
   );
   const a = createSessionEventClient(createSessionEventCarrierBinding(createSessionEventMessagePortCarrier(pairA.port2)));
   const b = createSessionEventClient(createSessionEventCarrierBinding(createSessionEventMessagePortCarrier(pairB.port2)));
-  const seen = [];
-  const subscription = await b.subscribe(["battle"], (event) => seen.push(event));
+  const { seen, record, delivered } = deliveryLog(1);
+  const subscription = await b.subscribe(["battle"], record);
   const payload = { hp: 3 };
   await a.publish("battle", "hit", payload);
   payload.hp = 0;
-  await turn();
+  await delivered;
   assert.equal(seen.length, 1);
   assert.equal(seen[0].payload.hp, 3);
   assert.equal(seen[0].source.subsystemKey, "a");
@@ -206,9 +300,9 @@ test("retiring subscription discards a late event until unsubscribe response whi
   const control = createControllableCarrier();
   const binding = createSessionEventCarrierBinding(control.carrier);
   const seenA = [];
-  const seenB = [];
+  const live = deliveryLog(1);
   const a = await establish(control, binding, 0, (event) => seenA.push(event.type));
-  const b = await establish(control, binding, a.nextIndex, (event) => seenB.push(event.type));
+  const b = await establish(control, binding, a.nextIndex, (event) => live.record(event.type));
 
   a.subscription.close();
   assert.deepEqual(await a.subscription.closed, { reason: "closed" });
@@ -216,9 +310,9 @@ test("retiring subscription discards a late event until unsubscribe response whi
   assert.deepEqual(unsubscribe.params, { subscriptionId: a.subscriptionId });
   control.inject(remoteEvent(a.subscriptionId, "late-a"));
   control.inject(remoteEvent(b.subscriptionId, "live-b"));
-  await turn();
+  await live.delivered;
   assert.deepEqual(seenA, []);
-  assert.deepEqual(seenB, ["live-b"]);
+  assert.deepEqual(live.seen, ["live-b"]);
   control.inject(ok(unsubscribe));
   control.inject(remoteEvent(a.subscriptionId, "stale-after-retirement"));
 
@@ -260,8 +354,8 @@ test("overflow retires only that remote subscription and late traffic cannot poi
   const startedPromise = new Promise((resolve) => { started = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
   const slow = await establish(control, binding, 0, async () => { started(); await gate; });
-  const healthySeen = [];
-  const healthy = await establish(control, binding, slow.nextIndex, (event) => healthySeen.push(event.type));
+  const live = deliveryLog(1);
+  const healthy = await establish(control, binding, slow.nextIndex, (event) => live.record(event.type));
 
   control.inject(remoteEvent(slow.subscriptionId, "active"));
   await startedPromise;
@@ -274,8 +368,8 @@ test("overflow retires only that remote subscription and late traffic cannot poi
   control.inject(remoteEvent(slow.subscriptionId, "late-overflow"));
   control.inject(remoteEvent(healthy.subscriptionId, "healthy"));
   control.inject(ok(unsubscribe));
-  await turn();
-  assert.deepEqual(healthySeen, ["healthy"]);
+  await live.delivered;
+  assert.deepEqual(live.seen, ["healthy"]);
 
   const publish = binding.publish("x", "accepted", null);
   const publishRequest = await control.nextOutbound(healthy.nextIndex + 1);
@@ -328,4 +422,24 @@ test("controllable carrier holds dispatch, delays response, preserves order, and
   await assert.rejects(second.dispatched, /intentional send failure/);
   await assert.rejects(second.result, /intentional send failure/);
   assert.equal(await binding.terminal, "binding-terminal");
+});
+
+test("detach settles a stalled send and retires an orphan subscription", async () => {
+  const never = new Promise(() => {});
+  let resolveSubscription;
+  const subscription = new Promise((resolve) => { resolveSubscription = resolve; });
+  const client = createSessionEventClient({
+    terminal: never,
+    close() {},
+    publish: () => ({ dispatched: never, result: never }),
+    subscribe: () => subscription,
+  });
+  const publishing = client.publish("x", "item", null);
+  const subscribing = client.subscribe(["x"], () => {});
+  client.detach();
+  await Promise.all([publishing, subscribing].map((p) => assert.rejects(p, { code: "BINDING_UNAVAILABLE" })));
+  let closed = 0;
+  resolveSubscription({ close() { closed++; }, closed: never });
+  await Promise.resolve();
+  assert.equal(closed, 1);
 });

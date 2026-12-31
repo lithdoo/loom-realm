@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createHostraRuntimeHosting, prepareHostraGame } from "@loomrealm/game-launcher-hostra";
-import { runMain, type MainSessionResult } from "@loomrealm/main";
+import { createHostraRuntimeHosting, prepareHostraGame, type HostraRunnerPolicy } from "@loomrealm/game-launcher-hostra";
+import { runMain, type MainPolicy, type MainSessionResult } from "@loomrealm/main";
 import { createSharedStateAuthority, type SharedStateAuthority } from "@loomrealm/shared-state";
 import { createHostLifecyclePublisher, createSessionEventFatalLatch, createSessionEventHub, type HostLifecyclePublisher, type SessionEventHub } from "@loomrealm/session-events";
 import { createDesktopContentService, prepareDesktopContentView, type DesktopContentGrant, type PreparedDesktopContentView } from "./content-service.js";
@@ -17,15 +17,14 @@ import {
   type DesktopPresentationEventEndpoint,
 } from "./presentation-events-websocket.js";
 
-const runnerPolicy = Object.freeze({
+// Pinned Hostra 1.0.1-beta.1 terminates its child forcibly after this grace.
+const HOSTRA_SHUTDOWN_GRACE_MS = 1_000;
+const DEFAULT_DEADLINES: HostraRunnerPolicy & MainPolicy = Object.freeze({
   helloDeadlineMs: 10_000,
   frameDeadlineMs: 10_000,
   terminalCleanupDeadlineMs: 100,
   terminationGraceMs: 100,
-});
-const mainPolicy = Object.freeze({
   runtimeBootstrapDeadlineMs: 10_000,
-  frameDeadlineMs: 10_000,
   shutdownDeadlineMs: 100,
   terminationDeadlineMs: 250,
 });
@@ -39,17 +38,55 @@ export interface DesktopProduct {
 
 export interface DesktopProductOptions {
   readonly installationRoot: string;
+  readonly window?: DesktopWindowIntent;
+  readonly deadlines?: Partial<HostraRunnerPolicy & MainPolicy>;
   readonly signal?: AbortSignal;
   readonly observe?: (event: Readonly<Record<string, unknown> & { type: string }>) => void;
 }
 
+export interface DesktopWindowIntent {
+  readonly title?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly icon?: string;
+  readonly fullscreen?: boolean;
+}
+
+function hostraWindow(intent: DesktopWindowIntent | undefined) {
+  if (intent === undefined) return {};
+  if (!intent || typeof intent !== "object" || Array.isArray(intent)) throw new TypeError("Invalid Desktop window intent");
+  const { title, width, height, icon, fullscreen } = intent;
+  if (title !== undefined && typeof title !== "string") throw new TypeError("Invalid Desktop window title");
+  for (const size of [width, height]) {
+    if (size !== undefined && (!Number.isSafeInteger(size) || size < 1)) throw new TypeError("Invalid Desktop window size");
+  }
+  // The pinned Hostra RPC has no native icon or fullscreen controls.
+  if (icon !== undefined || (fullscreen !== undefined && fullscreen !== false)) {
+    throw new TypeError("Hostra openWindow does not support icon or fullscreen");
+  }
+  return { title, width, height };
+}
+
 export async function startDesktopProduct(options: DesktopProductOptions): Promise<DesktopProduct> {
+  const windowOptions = hostraWindow(options.window);
+  if (options.deadlines !== undefined && (!options.deadlines || typeof options.deadlines !== "object" ||
+      Array.isArray(options.deadlines) || Object.keys(options.deadlines).some((key) => !Object.hasOwn(DEFAULT_DEADLINES, key)))) {
+    throw new TypeError("Invalid Desktop deadlines");
+  }
+  const deadlines = Object.freeze({ ...DEFAULT_DEADLINES, ...options.deadlines });
+  if (deadlines.terminationGraceMs >= deadlines.terminationDeadlineMs) {
+    throw new TypeError("Runner termination grace must precede Main termination deadline");
+  }
+  if (deadlines.terminationDeadlineMs >= HOSTRA_SHUTDOWN_GRACE_MS) {
+    throw new TypeError("Main termination deadline must precede Hostra forced shutdown");
+  }
   const observe = (event: Readonly<Record<string, unknown> & { type: string }>) => { try { options.observe?.(Object.freeze(event)); } catch {} };
   let hostra: HostraRpc | null = null;
   let content: Awaited<ReturnType<typeof createDesktopContentService>> | null = null;
   let preparedView: PreparedDesktopContentView | null = null;
   let runtimeGrant: DesktopContentGrant | null = null;
   let documentGrant: DesktopContentGrant | null = null;
+  let documentEpoch = 0;
   let documentControl: LoopbackRendererDocument | null = null;
   let documentData: LoopbackDataSettlement | null = null;
   let documentPresentationEvents: DesktopPresentationEventEndpoint | null = null;
@@ -70,8 +107,11 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
   let detachExternalSignal = () => {};
 
   const retireDocument = (cause: unknown = new Error("Desktop document retired")) => {
+    documentEpoch++;
     if (documentControl !== null || documentData !== null || documentGrant !== null) observe({ type: "document-retired" });
-    documentControl?.retire(cause); documentControl = null;
+    const retiring = documentControl;
+    documentControl = null;
+    retiring?.retire(cause);
     documentData?.close(); documentData = null;
     void documentPresentationEvents?.close(); documentPresentationEvents = null;
     void documentHostLifecycle?.close(); documentHostLifecycle = null;
@@ -105,7 +145,7 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
       if (content === null) try { await preparedView?.close(); } catch {}
       observe({ type: "content-closed" });
       if (closeWindow && hostra !== null && windowId !== null) {
-        try { await hostra.closeWindow(windowId); } catch {}
+        try { await hostra.closeWindow(windowId, AbortSignal.timeout(deadlines.shutdownDeadlineMs)); } catch {}
       }
       try { await hostra?.close(); } catch {}
       detachExternalSignal();
@@ -137,11 +177,11 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
 
   try {
     observe({ type: "startup-stage", stage: "connect-hostra" });
-    hostra = await connectHostraRpc();
+    hostra = await connectHostraRpc(controller.signal);
     assertStarting();
     observe({ type: "startup-stage", stage: "prepare" });
     const installationRoot = options.installationRoot;
-    const prepared = await prepareHostraGame({ source: { installationRoot }, runnerPolicy });
+    const prepared = await prepareHostraGame({ source: { installationRoot }, runnerPolicy: deadlines });
     let fatalListener: (() => void) | null = null;
     let fatalLatched = false;
     sharedState = createSharedStateAuthority(prepared.state, {
@@ -175,6 +215,12 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
       entryScript,
       bootstrap: async (signal): Promise<DesktopRendererBootstrapEnvelope> => {
         retireDocument(new Error("Fresh top-level document navigation"));
+        const epoch = documentEpoch;
+        const assertCurrent = () => {
+          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
+          if (epoch !== documentEpoch) throw new Error("Desktop document superseded");
+        };
         const control = await rendererControl!.beginDocument(signal);
         let settlement: LoopbackDataSettlement | null = null;
         let presentationEvents: DesktopPresentationEventEndpoint | null = null;
@@ -182,7 +228,7 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
         let grant: DesktopContentGrant | null = null;
         try {
           settlement = await createLoopbackDataSettlement();
-          if (signal.aborted) throw signal.reason;
+          assertCurrent();
           broker!.attachWindowRenderer(control.rendererControlToken, settlement);
           presentationEvents = await createDesktopPresentationEventEndpoint(async (event) => {
             if (!broker!.authorizesPresentationEvent(
@@ -200,14 +246,17 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
             return true;
           });
           lifecycleEvents = await createDesktopHostLifecycleEndpoint((state) => hostLifecycle!.publish(state));
-          if (signal.aborted) throw signal.reason;
-          grant = content!.createGrant({ permissions: ["resources"], expiresAtUnixMs: Date.now() + 86_400_000 });
+          assertCurrent();
+          grant = content!.createSessionGrant({ permissions: ["resources"], lifetime: control.lifetime });
           const access = content!.access(grant);
           documentControl = control;
           documentData = settlement;
           documentPresentationEvents = presentationEvents;
           documentHostLifecycle = lifecycleEvents;
           documentGrant = grant;
+          control.lifetime.addEventListener("abort", () => {
+            if (documentControl === control) retireDocument(control.lifetime.reason);
+          }, { once: true });
           observe({ type: "document-bootstrap", rendererIdentity: createHash("sha256").update(control.rendererIdentity).digest("hex") });
           return Object.freeze({
             channel: DESKTOP_BOOTSTRAP_CHANNEL,
@@ -230,7 +279,7 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
     assertStarting();
     observe({ type: "startup-stage", stage: "content" });
     if (content.shell === null) throw new Error("Desktop shell unavailable");
-    runtimeGrant = content.createGrant({ permissions: ["records", "groups", "resources"], expiresAtUnixMs: Date.now() + 86_400_000 });
+    runtimeGrant = content.createSessionGrant({ permissions: ["records", "groups", "resources"], lifetime: controller.signal });
     const runtimeAccess = content.access(runtimeGrant);
 
     const runtimeHosting = createHostraRuntimeHosting({
@@ -242,7 +291,7 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
     });
     main = runMain({
       bootstrap: prepared.logicalBootstrap,
-      policy: mainPolicy,
+      policy: deadlines,
       signal: controller.signal,
       platform: Object.freeze({
         scheduler: Object.freeze({ schedule(delayMs: number, callback: () => void) { const timer = setTimeout(callback, delayMs); return () => clearTimeout(timer); } }),
@@ -264,10 +313,16 @@ export async function startDesktopProduct(options: DesktopProductOptions): Promi
     );
     const requestedWindowId = `loomrealm-${randomBytes(16).toString("base64url")}`;
     const detachEvents = hostra.onEvent((event) => {
-      if (event.type === "window.closed" && event.data.windowId === windowId) triggerTermination(new Error("Hostra Window closed"), false);
+      if (event.type === "window.closed" && event.data.windowId === (windowId ?? requestedWindowId)) triggerTermination(new Error("Hostra Window closed"), false);
       if (event.type === "host.shuttingDown") triggerTermination(new Error("Hostra shutting down"), false);
     });
-    windowId = await hostra.openWindow({ id: requestedWindowId, title: "LoomRealm", width: 800, height: 600, loadUrl: content.shell.href });
+    try {
+      windowId = await hostra.openWindow({ ...windowOptions, id: requestedWindowId, loadUrl: content.shell.href }, controller.signal);
+    } catch (cause) {
+      // The host may already have created the window before cancellation.
+      if (controller.signal.aborted) windowId = requestedWindowId;
+      throw cause;
+    }
     observe({ type: "startup-stage", stage: "window-open", windowId });
     void hostra.closed.then((cause) => { detachEvents(); triggerTermination(cause, false); });
     assertStarting();

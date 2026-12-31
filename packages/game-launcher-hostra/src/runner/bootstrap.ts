@@ -13,13 +13,12 @@ import {
   createSessionEventClient,
 } from "@loomrealm/session-events";
 import WebSocket from "ws";
-import { createWebSocketCarrier } from "../websocket-carrier.js";
+import { createWebSocketCarrier, MAX_WEBSOCKET_FRAME_BYTES } from "../websocket-carrier.js";
 import { createSharedStateWebSocketCarrier } from "../shared-state-websocket-carrier.js";
 import { createSessionEventWebSocketCarrier } from "../session-events-websocket-carrier.js";
 import { createRunnerDataProvisioning } from "./data-provisioning.js";
 import type { HostraContentAccess } from "../content-access.js";
 
-export const BOOTSTRAP_ENV_KEY = "LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP";
 const BOOTSTRAP_KEYS = [
   "version",
   "subsystemKey",
@@ -32,7 +31,6 @@ const BOOTSTRAP_KEYS = [
   "frameDeadlineMs",
   "terminalCleanupDeadlineMs",
 ] as const;
-const MAX_BOOTSTRAP_BYTES = 16_384;
 
 export interface RunnerBootstrapV1 {
   readonly version: 1;
@@ -52,7 +50,7 @@ function integer(value: unknown, minimum: number, maximum: number): value is num
 }
 
 export function parseRunnerBootstrap(encoded: string): RunnerBootstrapV1 {
-  if (typeof encoded !== "string" || Buffer.byteLength(encoded, "utf8") > MAX_BOOTSTRAP_BYTES) {
+  if (typeof encoded !== "string") {
     throw new TypeError("Invalid Runner bootstrap");
   }
   let value: unknown;
@@ -77,8 +75,8 @@ export function parseRunnerBootstrap(encoded: string): RunnerBootstrapV1 {
     !Array.isArray(object.controlProtocolVersions) ||
     object.controlProtocolVersions.length !== 1 || object.controlProtocolVersions[0] !== 1 ||
     !integer(object.helloDeadlineMs, 1, 2_147_483_647) ||
-    !integer(object.frameDeadlineMs, 1_000, 300_000) ||
-    !integer(object.terminalCleanupDeadlineMs, 1, 300_000)
+    !integer(object.frameDeadlineMs, 1, 2_147_483_647) ||
+    !integer(object.terminalCleanupDeadlineMs, 1, 2_147_483_647)
   ) {
     throw new TypeError("Invalid Runner bootstrap");
   }
@@ -126,7 +124,7 @@ function connect(
 ): Promise<MessageCarrier> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(endpoint);
+    const socket = new WebSocket(endpoint, { maxPayload: MAX_WEBSOCKET_FRAME_BYTES });
     let settled = false;
     const finishReject = (error: unknown) => {
       if (settled) return;

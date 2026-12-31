@@ -165,16 +165,20 @@ test("authority replacement during pending Window install fences the old result"
   const hosted = runtimeFixture();
   const runner = provisionerFixture(log);
   const firstWindow = deferred();
+  const installing = deferred();
   let installs = 0;
   const window = bridgeFixture(log, {
     async request(message) {
-      if (message.type === "renderer-data/install" && installs++ === 0) await firstWindow.promise;
+      if (message.type === "renderer-data/install" && installs++ === 0) {
+        installing.resolve();
+        await firstWindow.promise;
+      }
     },
   });
   const broker = new PwaDataBroker(window.bridge, "epoch-1");
   broker.onRuntimeDataProvisioner(hosted.runtime, runner.provisioner);
   broker.sink.replace(view(hosted.runtime, 1));
-  while (!log.some((entry) => entry.side === "window" && entry.action === "install")) await new Promise((resolve) => setTimeout(resolve, 0));
+  await installing.promise;
   broker.sink.replace(view(hosted.runtime, 2));
   firstWindow.resolve();
   await broker.whenIdle();
@@ -193,12 +197,20 @@ test("Runtime termination during provisioning rolls back without committing", as
   const hosted = runtimeFixture();
   const runner = provisionerFixture(log);
   const pending = deferred();
-  const window = bridgeFixture(log, { async request(message) { if (message.type === "renderer-data/install") await pending.promise; } });
+  const installing = deferred();
+  const window = bridgeFixture(log, {
+    async request(message) {
+      if (message.type === "renderer-data/install") {
+        installing.resolve();
+        await pending.promise;
+      }
+    },
+  });
   const observations = [];
   const broker = new PwaDataBroker(window.bridge, "epoch-1", (event) => observations.push(event));
   broker.onRuntimeDataProvisioner(hosted.runtime, runner.provisioner);
   broker.sink.replace(view(hosted.runtime));
-  while (!log.some((entry) => entry.side === "window" && entry.action === "install")) await new Promise((resolve) => setTimeout(resolve, 0));
+  await installing.promise;
   hosted.terminate();
   pending.resolve();
   await broker.whenIdle();

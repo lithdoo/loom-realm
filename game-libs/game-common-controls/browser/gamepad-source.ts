@@ -55,7 +55,7 @@ export function createGamepadInputSource(target: Window): DeviceInputSource {
         gamepads.clear();
         if (read === null) return;
         for (const pad of read()) {
-          if (!pad || !supportsCanonicalGamepadButtons(pad) || gamepads.size >= 16) continue;
+          if (!pad || !supportsCanonicalGamepadButtons(pad) || gamepads.has(pad.index)) continue;
           const value = sample(pad, nextId++);
           gamepads.set(pad.index, { canonicalId: value.gamepadId, sample: value, pressed: pressedOf(value) });
         }
@@ -66,9 +66,8 @@ export function createGamepadInputSource(target: Window): DeviceInputSource {
         let changed = false;
         const crossings: Array<{ tracked: TrackedGamepad; button: GamepadButtonNameV1; action: "down" | "up" }> = [];
         for (const pad of read()) {
-          if (!pad || !supportsCanonicalGamepadButtons(pad)) continue;
-          let tracked = gamepads.get(pad.index);
-          if (tracked === undefined && gamepads.size >= 16) continue;
+          if (!pad || !supportsCanonicalGamepadButtons(pad) || seen.has(pad.index)) continue;
+          const tracked = gamepads.get(pad.index);
           seen.add(pad.index);
           if (tracked === undefined) {
             const value = sample(pad, nextId++);

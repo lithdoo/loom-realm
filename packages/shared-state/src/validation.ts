@@ -1,7 +1,7 @@
 import {
   WireValidationError,
   assertJsonValue,
-  stringifyJson,
+  jsonByteLength,
   utf8ByteLength,
   type JsonObject,
   type JsonValue,
@@ -14,23 +14,6 @@ import type {
   SharedStateTransaction,
   SharedStatePut,
 } from "./model.js";
-
-export const SHARED_STATE_LIMITS = Object.freeze({
-  namespaceBytes: 64,
-  keyBytes: 256,
-  valueBytes: 256 * 1024,
-  valueDepth: 64,
-  initialRecords: 4096,
-  initialPayloadBytes: 8 * 1024 * 1024,
-  materializedRecords: 16384,
-  readKeys: 256,
-  subscribeKeys: 256,
-  transactionConditions: 128,
-  transactionWrites: 128,
-  transactionPayloadBytes: 2 * 1024 * 1024,
-  subscriptionPendingEvents: 64,
-  subscriptionPendingPayloadBytes: 8 * 1024 * 1024,
-} as const);
 
 export interface JsonValueMetrics {
   readonly encodedBytes: number;
@@ -85,7 +68,6 @@ export function isUnicodeScalarString(value: unknown): value is string {
 
 function validateIdentityPart(
   value: unknown,
-  maximumBytes: number,
   path: readonly (string | number)[],
 ): asserts value is string {
   if (!isUnicodeScalarString(value) || value.length === 0) {
@@ -101,16 +83,13 @@ function validateIdentityPart(
       throw sharedStateError("INVALID_REQUEST", "Forbidden Shared State identity character", path);
     }
   }
-  if (utf8ByteLength(value) > maximumBytes) {
-    throw sharedStateError("LIMIT_EXCEEDED", "Shared State identity is too large", path);
-  }
 }
 
 export function validateNamespace(
   value: unknown,
   path: readonly (string | number)[] = ["namespace"],
 ): string {
-  validateIdentityPart(value, SHARED_STATE_LIMITS.namespaceBytes, path);
+  validateIdentityPart(value, path);
   return value;
 }
 
@@ -121,8 +100,8 @@ export function validateSharedStateKey(
   exactKeys(value, ["namespace", "key"], path);
   const namespace = ownDataValue(value, "namespace");
   const key = ownDataValue(value, "key");
-  validateIdentityPart(namespace, SHARED_STATE_LIMITS.namespaceBytes, [...path, "namespace"]);
-  validateIdentityPart(key, SHARED_STATE_LIMITS.keyBytes, [...path, "key"]);
+  validateIdentityPart(namespace, [...path, "namespace"]);
+  validateIdentityPart(key, [...path, "key"]);
   return Object.freeze({ namespace, key });
 }
 
@@ -170,7 +149,7 @@ export function jsonValueMetrics(value: unknown): JsonValueMetrics {
       }
     }
   }
-  return Object.freeze({ encodedBytes: utf8ByteLength(stringifyJson(value)), depth });
+  return Object.freeze({ encodedBytes: jsonByteLength(value), depth });
 }
 
 function targetFor(value: JsonObject | readonly JsonValue[]): JsonObject | JsonValue[] {
@@ -221,40 +200,25 @@ export function snapshotJsonValue(value: JsonValue): JsonValue {
 export function validateAndSnapshotValue(
   value: unknown,
   path: readonly (string | number)[] = [],
-): { readonly value: JsonValue; readonly metrics: JsonValueMetrics } {
-  let metrics: JsonValueMetrics;
+): { readonly value: JsonValue } {
   try {
-    metrics = jsonValueMetrics(value);
+    assertJsonValue(value);
   } catch (error) {
-    if (error instanceof Error && "path" in error) {
-      const suffix = (error as { path?: readonly (string | number)[] }).path ?? [];
-      throw sharedStateError(
-        (error as { code?: "INVALID_REQUEST" | "LIMIT_EXCEEDED" }).code ?? "INVALID_REQUEST",
-        error.message,
-        [...path, ...suffix],
-      );
-    }
-    throw error;
+    const suffix = error instanceof WireValidationError ? error.path : [];
+    throw sharedStateError("INVALID_REQUEST", "Expected a JsonValue", [...path, ...suffix]);
   }
-  if (metrics.depth > SHARED_STATE_LIMITS.valueDepth || metrics.encodedBytes > SHARED_STATE_LIMITS.valueBytes) {
-    throw sharedStateError("LIMIT_EXCEEDED", "Shared State value exceeds a limit", path);
-  }
-  return Object.freeze({ value: snapshotJsonValue(value as JsonValue), metrics });
+  return Object.freeze({ value: snapshotJsonValue(value) });
 }
 
 export function validateKeyList(
   raw: unknown,
-  maximum: number,
   path: readonly (string | number)[] = ["keys"],
 ): readonly SharedStateKey[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw sharedStateError("INVALID_REQUEST", "Expected a non-empty key array", path);
   }
-  if (raw.length > maximum) {
-    throw sharedStateError("LIMIT_EXCEEDED", "Too many Shared State keys", path);
-  }
   const seen = new Set<string>();
-  const keys = raw.map((entry, index) => {
+  const keys = Array.from(raw, (entry, index) => {
     const key = validateSharedStateKey(entry, [...path, index]);
     const token = identityToken(key);
     if (seen.has(token)) {
@@ -278,11 +242,8 @@ export function validateTransaction(raw: unknown): ValidatedSharedStateTransacti
   if (!Array.isArray(rawConditions) || rawConditions.length === 0 || !Array.isArray(rawWrites) || rawWrites.length === 0) {
     throw sharedStateError("INVALID_REQUEST", "Transaction requires conditions and writes");
   }
-  if (rawConditions.length > SHARED_STATE_LIMITS.transactionConditions || rawWrites.length > SHARED_STATE_LIMITS.transactionWrites) {
-    throw sharedStateError("LIMIT_EXCEEDED", "Transaction count limit exceeded");
-  }
   const conditionTokens = new Set<string>();
-  const conditions = rawConditions.map((entry, index) => {
+  const conditions = Array.from(rawConditions, (entry, index) => {
     exactKeys(entry, ["key", "version"], ["conditions", index]);
     const key = validateSharedStateKey(ownDataValue(entry, "key"), ["conditions", index, "key"]);
     const version = ownDataValue(entry, "version");
@@ -294,9 +255,8 @@ export function validateTransaction(raw: unknown): ValidatedSharedStateTransacti
     conditionTokens.add(token);
     return Object.freeze({ key, version: version as number });
   });
-  let payloadBytes = 0;
   const writeTokens = new Set<string>();
-  const writes = rawWrites.map((entry, index) => {
+  const writes = Array.from(rawWrites, (entry, index) => {
     exactKeys(entry, ["type", "key", "value"], ["writes", index]);
     if (ownDataValue(entry, "type") !== "put") {
       throw sharedStateError("INVALID_REQUEST", "Unknown write type", ["writes", index, "type"]);
@@ -306,10 +266,6 @@ export function validateTransaction(raw: unknown): ValidatedSharedStateTransacti
     if (writeTokens.has(token)) throw sharedStateError("INVALID_REQUEST", "Duplicate write", ["writes", index]);
     writeTokens.add(token);
     const detached = validateAndSnapshotValue(ownDataValue(entry, "value"), ["writes", index, "value"]);
-    payloadBytes += detached.metrics.encodedBytes;
-    if (payloadBytes > SHARED_STATE_LIMITS.transactionPayloadBytes) {
-      throw sharedStateError("LIMIT_EXCEEDED", "Transaction payload limit exceeded", ["writes", index, "value"]);
-    }
     return Object.freeze({ type: "put" as const, key, value: detached.value });
   });
   for (let index = 0; index < writes.length; index += 1) {
@@ -322,12 +278,8 @@ export function validateTransaction(raw: unknown): ValidatedSharedStateTransacti
 
 export function prepareSharedStateDefinition(rawRecords: unknown): PreparedSharedStateDefinition {
   if (!Array.isArray(rawRecords)) throw sharedStateError("INVALID_REQUEST", "Expected State records", ["records"]);
-  if (rawRecords.length > SHARED_STATE_LIMITS.initialRecords) {
-    throw sharedStateError("LIMIT_EXCEEDED", "Initial Record count exceeded", ["records"]);
-  }
-  let payload = 0;
   const seen = new Set<string>();
-  const records = rawRecords.map((entry, index) => {
+  const records = Array.from(rawRecords, (entry, index) => {
     exactKeys(entry, ["namespace", "key", "value"], ["records", index]);
     const key = validateSharedStateKey(
       Object.freeze({
@@ -340,10 +292,6 @@ export function prepareSharedStateDefinition(rawRecords: unknown): PreparedShare
     if (seen.has(token)) throw sharedStateError("INVALID_REQUEST", "Duplicate initial Record", ["records", index]);
     seen.add(token);
     const detached = validateAndSnapshotValue(ownDataValue(entry, "value"), ["records", index, "value"]);
-    payload += utf8ByteLength(key.namespace) + utf8ByteLength(key.key) + detached.metrics.encodedBytes;
-    if (payload > SHARED_STATE_LIMITS.initialPayloadBytes) {
-      throw sharedStateError("LIMIT_EXCEEDED", "Initial State payload exceeded", ["records", index]);
-    }
     return Object.freeze({ key, value: detached.value });
   });
   records.sort((left, right) => compareSharedStateKeys(left.key, right.key));
@@ -354,5 +302,5 @@ export function subscriptionRecordPayloadBytes(record: {
   readonly key: SharedStateKey;
   readonly value: JsonValue;
 }): number {
-  return utf8ByteLength(record.key.namespace) + utf8ByteLength(record.key.key) + jsonValueMetrics(record.value).encodedBytes;
+  return utf8ByteLength(record.key.namespace) + utf8ByteLength(record.key.key) + jsonByteLength(record.value);
 }

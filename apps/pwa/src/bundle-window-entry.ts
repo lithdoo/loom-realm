@@ -9,40 +9,54 @@ import {
 import { listInstallations } from "./installation-store.js";
 import { installIndex } from "./installer.js";
 import { collectInstallationGarbage } from "./offline-gc.js";
+import { bindActions, exposeProductShell, observeProduct, publish, report, runTransfer } from "./product-shell.js";
+import { navigationAction, navigationUrl } from "./shell-config.js";
+import { ShellFailure } from "./shell-failure.js";
 import { startPwaProduct } from "./window-product.js";
 
-async function fetchInstallation(snapshot: Snapshot, signal: AbortSignal, source: InstallationSource) {
+async function fetchInstallation(snapshot: Snapshot, signal: AbortSignal, source: InstallationSource, transferId: string) {
   const launch = await inspect(snapshot);
   const checkCurrent = async () => {
     signal.throwIfAborted();
     const state = await directory();
-    if (launch.offlineRelease ? state.digest !== snapshot.D : !!state.highest) throw Error("Superseded PWA installation");
+    if (launch.offlineRelease ? state.digest !== snapshot.D : !!state.highest) throw new ShellFailure("superseded", "Superseded PWA installation");
   };
-  await collectInstallationGarbage(launch.bundleId, checkCurrent);
-  const download = packDownloader(signal);
+  await collectInstallationGarbage(launch.offlineRelease ? launch.bundleId : undefined, checkCurrent);
+  const download = packDownloader(signal, checkCurrent);
   const index = await download.index(launch.index);
-  if (JSON.stringify(index.presentation) !== JSON.stringify(launch.presentation)) throw Error("Inconsistent PWA presentation");
-  return installIndex(index, { signal, target: launch, write: download.pack, checkCurrent, source });
+  return installIndex(index, { signal, transferId, target: launch, write: download.pack, checkCurrent, source });
 }
 
-function request(controller: ServiceWorker, type: string) {
+function request(controller: ServiceWorker, type: string, signal: AbortSignal, digest?: string) {
+  signal.throwIfAborted();
   const requestId = crypto.randomUUID();
   const { port1, port2 } = new MessageChannel();
+  const lifetime = type.endsWith("binding") ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : signal;
   return new Promise<Record<string, unknown>>((resolve, reject) => {
-    const timer = setTimeout(() => { port1.close(); reject(Error("PWA binding timeout")); }, type.endsWith("binding") ? 5000 : 22000);
-    port1.onmessage = ({ data }) => {
-      clearTimeout(timer);
+    const close = () => {
+      lifetime.removeEventListener("abort", cancel);
       port1.close();
+    };
+    const cancel = () => {
+      port1.postMessage("cancel");
+      close();
+      reject(lifetime.reason);
+    };
+    lifetime.addEventListener("abort", cancel, { once: true });
+    port1.onmessage = ({ data }) => {
+      close();
       if (controller !== navigator.serviceWorker.controller || data?.requestId !== requestId || data?.version !== 1) {
         reject(Error("Missing PWA document binding"));
-      } else resolve(data);
+      } else if (data.error) reject(new ShellFailure(data.error, "PWA worker request failed"));
+      else resolve(data);
     };
-    controller.postMessage({ type, requestId, version: 1 }, [port2]);
+    try { controller.postMessage({ type, requestId, version: 1, ...(digest && { digest }) }, [port2]); }
+    catch (cause) { close(); reject(cause); }
   });
 }
 
 async function readLaunchIdentity(controller: ServiceWorker, signal: AbortSignal) {
-  const reply = await request(controller, "loomrealm.pwa.offline-binding");
+  const reply = await request(controller, "loomrealm.pwa.offline-binding", signal);
   const response = await fetch(scope + launchPath, { cache: "no-store", signal });
   checkResponse(response, "application/json");
   const raw = await response.text();
@@ -56,31 +70,32 @@ async function readLaunchIdentity(controller: ServiceWorker, signal: AbortSignal
   return { binding, value };
 }
 
-async function install(snapshot: Snapshot, signal: AbortSignal) {
+async function install(snapshot: Snapshot, signal: AbortSignal, transferId: string) {
   const source = await sourceFor(snapshot);
   return navigator.locks.request(lockPrefix + source.bundleId, { signal }, async () => {
     if (snapshot.installation && await verified(snapshot)) return snapshot;
     for (const record of await listInstallations()) {
-      if (record.state !== "complete" || record.sourceV2?.bundleId !== source.bundleId) continue;
+      if (record.state !== "complete" || record.source?.bundleId !== source.bundleId) continue;
       const candidate = { ...snapshot, installation: identity(record) };
       if (await verified(candidate)) return candidate;
     }
-    const record = await fetchInstallation(snapshot, signal, source);
+    const record = await fetchInstallation(snapshot, signal, source, transferId);
     const installed = { ...snapshot, installation: identity(record) };
     if (!await verified(installed)) throw Error("PWA publication verification failed");
     return installed;
   });
 }
 
-async function commit(snapshot: Snapshot, binding: Binding, valid: () => boolean, update = false) {
+async function commit(snapshot: Snapshot, binding: Binding, valid: () => boolean, operation: "confirm" | "download" | "activate" = "confirm") {
   await verifyShell(snapshot);
   await navigator.locks.request(maintenance, { mode: "shared" }, async () => {
     if (!await verified(snapshot)) throw Error("PWA installation expired");
     await change(state => {
       if (!valid() || state.revocation !== binding.revocation || state.digest !== snapshot.D ||
           !Object.values(state.clients).some(doc => doc.attempt === binding.attempt)) throw Error("Stale PWA confirmation");
-      if (update) {
-        state.permitted = snapshot;
+      if (operation !== "confirm") {
+        if (state.pending?.D !== snapshot.D) throw Error("PWA update superseded");
+        if (operation === "activate") state.permitted = snapshot;
         state.pending = snapshot;
       } else {
         if (state.good?.D !== snapshot.D) state.previous = state.good?.G === generation ? state.good : undefined;
@@ -89,7 +104,7 @@ async function commit(snapshot: Snapshot, binding: Binding, valid: () => boolean
         delete state.permitted;
       }
     });
-    if (valid() && !update) document.documentElement.dataset.loomrealmOffline = "confirmed";
+    if (valid() && operation === "confirm") document.documentElement.dataset.loomrealmOffline = "confirmed";
   });
 }
 
@@ -100,7 +115,7 @@ async function requestUpdate(target: Snapshot, signal: AbortSignal) {
   const worker = registration.installing ?? registration.waiting;
   if (!worker) throw Error("PWA runtime update unavailable");
   if (worker.state === "installing") {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+    const deadline = signal;
     await new Promise<void>((resolve, reject) => {
       const check = () => {
         if (worker.state === "installing" && !deadline.aborted) return;
@@ -120,30 +135,63 @@ async function requestUpdate(target: Snapshot, signal: AbortSignal) {
 }
 
 async function offerUpdate(controller: ServiceWorker, binding: Binding, signal: AbortSignal) {
-  const { pending } = await directory();
-  if (signal.aborted || !pending || pending.G === generation) return;
-  const launch = await inspect(pending);
-  const button = document.createElement("button");
-  button.textContent = "下载更新 (" + Math.ceil(launch.packBytes / 1048576) + " MiB)";
-  button.style.cssText = "position:fixed;right:1em;bottom:1em;z-index:2147483647";
-  document.body.append(button);
-  signal.addEventListener("abort", () => button.remove(), { once: true });
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      const reply = await request(controller, "loomrealm.pwa.prepare-update");
-      const candidate = (await directory()).pending;
-      if (!candidate?.cache || candidate.D !== pending.D || reply.D !== candidate.D) throw Error("PWA update changed");
-      const target = await install(candidate, signal);
-      await commit(target, binding, () => !signal.aborted && controller === navigator.serviceWorker.controller, true);
-      await requestUpdate(target, signal);
-      button.textContent = "更新已下载，请关闭所有游戏窗口后重开";
-    } catch (cause) {
-      console.warn("Update deferred", cause);
-      button.textContent = "重试更新";
-      button.disabled = false;
+  const current = () => !signal.aborted && controller === navigator.serviceWorker.controller;
+  let candidate: Snapshot | undefined;
+  async function refresh() {
+    const { pending, digest, good, permitted } = await directory();
+    const available = pending && pending.D === digest && pending.D !== binding.D && pending.D !== good?.D &&
+      pending.R !== undefined ? pending : undefined;
+    const launch = available ? await inspect(available) : undefined;
+    let installed = false;
+    if (available?.installation && available.cache) {
+      try {
+        await verifyShell(available, signal);
+        installed = !!await verified(available);
+      } catch { signal.throwIfAborted(); }
     }
-  };
+    signal.throwIfAborted();
+    candidate = installed || !available ? available : { ...available, installation: undefined };
+    publish({ update: available && launch ? Object.freeze({ release: available.R!, packBytes: launch.packBytes,
+      changesRuntime: available.G !== generation, status: !installed ? "available" :
+        available.G !== generation && permitted?.D === available.D ? "waiting-for-close" : "downloaded" }) : undefined });
+  }
+  bindActions({
+    async check() {
+      await request(controller, "loomrealm.pwa.check-update", signal);
+      await refresh();
+    },
+    async download() {
+      const selected = candidate;
+      if (!selected) throw new ShellFailure("unavailable", "No PWA update available");
+      const { bundleId } = await inspect(selected);
+      await runTransfer("downloading", bundleId, signal, async (transfer, transferId) => {
+        const reply = await request(controller, "loomrealm.pwa.prepare-update", transfer, selected.D);
+        const { pending } = await directory();
+        if (!pending?.cache || pending.D !== selected.D || reply.D !== pending.D) throw new ShellFailure("superseded", "PWA update changed");
+        const target = await install(pending, transfer, transferId);
+        await commit(target, binding, () => current() && !transfer.aborted, "download");
+      });
+      await refresh();
+    },
+    async activate() {
+      const target = candidate;
+      if (!target?.installation) throw new ShellFailure("unavailable", "No downloaded PWA update");
+      await commit(target, binding, current, "activate");
+      signal.throwIfAborted();
+      if (target.G === generation) location.assign(navigationUrl(location.href, "lr-trial"));
+      else {
+        try { await requestUpdate(target, signal); }
+        catch (cause) {
+          await change(state => {
+            if (state.permitted?.D === target.D) delete state.permitted;
+          });
+          throw cause;
+        }
+        await refresh();
+      }
+    },
+  }, signal);
+  await refresh().catch(cause => { if (!signal.aborted) report("checking", cause); });
 }
 
 async function hold(name: string, signal: AbortSignal) {
@@ -157,6 +205,7 @@ async function hold(name: string, signal: AbortSignal) {
 }
 
 let documentInstallation: string | undefined;
+exposeProductShell();
 startPwaProduct(async (expected, signal) => {
   const controller = navigator.serviceWorker.controller;
   if (!controller || expected !== generation) {
@@ -168,13 +217,16 @@ startPwaProduct(async (expected, signal) => {
     await verifyIdentity(binding.G, value);
     if ((await directory()).highest) throw Error("PWA release changed. Reopen the product.");
   }
-  if (location.search === "?lr-local=1" || location.search === "?lr-trial=1") history.replaceState(null, "", location.pathname);
+  if (navigationAction(new URL(location.href))) history.replaceState(history.state, "", navigationUrl(location.href));
+  publish({ mode: binding.mode, release: binding.R });
   await hold(lockPrefix + binding.attempt, signal);
   const local = binding.mode === "local" || binding.mode === "trial";
   const pinned = local || !!documentInstallation;
   if (documentInstallation && binding.installation?.installationId !== documentInstallation) throw Error("Installation binding changed");
-  const selected = pinned ? binding : await install(binding, signal);
-  if (pinned && !await verified(selected)) throw Error("Verified PWA installation unavailable");
+  const selected = pinned ? binding : await runTransfer("installing", value.bundleId, signal, (transfer, transferId) => install(binding, transfer, transferId));
+  const record = await verified(selected);
+  if (!record) throw Error("Verified PWA installation unavailable");
+  const { presentation } = record;
   signal.throwIfAborted();
   const id = selected.installation!;
   await hold(usageLock(id.installationId), signal);
@@ -185,10 +237,10 @@ startPwaProduct(async (expected, signal) => {
     }
   });
   documentInstallation = id.installationId;
-  if (!value.offlineRelease) return { installationId: id.installationId, presentation: value.presentation };
+  if (!value.offlineRelease) return { installationId: id.installationId, presentation };
   document.documentElement.dataset.loomrealmOffline = binding.mode;
-  if (binding.mode === "local") void offerUpdate(controller, binding, signal).catch(console.warn);
-  return { installationId: id.installationId, presentation: value.presentation, release: binding.R,
+  await offerUpdate(controller, binding, signal);
+  return { installationId: id.installationId, presentation, release: binding.R,
     confirm: binding.mode === "local" ? undefined : (current: () => boolean) =>
       commit(selected, binding, () => current() && controller === navigator.serviceWorker.controller) };
-});
+}, observeProduct);

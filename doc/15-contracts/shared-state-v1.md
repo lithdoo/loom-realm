@@ -239,7 +239,6 @@ Namespace MUST：
 
 ```text
 non-empty valid Unicode scalar-value string
-UTF-8 encoded length <= 64 bytes
 not contain '/'
 not contain U+0000..U+001F or U+007F
 ```
@@ -248,7 +247,6 @@ Key MUST：
 
 ```text
 non-empty valid Unicode scalar-value string
-UTF-8 encoded length <= 256 bytes
 not contain '/'
 not contain U+0000..U+001F or U+007F
 ```
@@ -512,7 +510,7 @@ duplicate identity in read/readInitial/subscribe
                             → MUST NOT silently deduplicate
 ```
 
-`read` / `readInitial` key count <= 256；`subscribe` key count <= 256。
+Key lists MUST be nonempty and contain distinct identities. Their cardinality belongs to the product.
 
 ---
 
@@ -622,7 +620,7 @@ Logical admission order：
 1. structural shape
 2. identity grammar
 3. JsonValue validity
-4. count / byte / depth / numeric limits
+4. non-negative safe integer versions and revision exhaustion
 5. identity uniqueness
 6. write-set subset of condition-set
 7. Record version comparison
@@ -763,85 +761,13 @@ SDK MAY wrap the plain failure in an Error class, but `.code` / `.message` / `.p
 
 ---
 
-## 14. Capacity / Exact Accounting
+## 14. Logical data and physical delivery
 
-Logical hard limits：
+Products own record counts, identity lengths, JSON size and depth, selector cardinality, transaction size and initial payload budgets. The framework validates exact structure, identity uniqueness and JSON representability. Safe-integer exhaustion MUST fail with LIMIT_EXCEEDED before any mutation.
 
-```text
-namespace UTF-8 bytes                 <= 64
-key UTF-8 bytes                       <= 256
-single JsonValue encoded JSON size    <= 256 KiB
-JsonValue container nesting depth     <= 64
+A binding may split a single immutable JSON snapshot into ordered physical units. One stream per direction and acknowledgement of each intermediate unit bound in-flight data. A frame window MUST NOT impose a total message limit. Truncated or corrupt input MUST never expose a partial transaction or result.
 
-Game Entry initial record count       <= 4096
-Game Entry total Shared State payload  <= 8 MiB
-
-materialized Records per Session      <= 16384
-read(keys) key count                  <= 256
-readInitial(keys) key count           <= 256
-subscribe(keys) key count             <= 256
-transaction conditions count          <= 128
-transaction writes count              <= 128
-transaction total write-value payload <= 2 MiB
-```
-
-Violation MUST reject before mutation and use `LIMIT_EXCEEDED` when the request is otherwise structurally valid。
-
-### 14.1 JsonValue Encoded Size
-
-For a validated `JsonValue`, encoded size is the UTF-8 byte length of ECMAScript `JSON.stringify(value)` with：
-
-```text
-no replacer
-no space/pretty-print argument
-standard JSON string escaping
-finite JSON-compatible numbers only
-```
-
-Implementation MUST produce the same byte count but NEED NOT construct the full JSON string/byte array；one-pass/streaming equivalent counting is allowed。
-
-Object member ordering does not affect total encoded byte count and therefore is not a size-accounting authority。
-
-### 14.2 Nesting Depth
-
-Depth is frozen：
-
-```text
-scalar (null/boolean/number/string) = 0
-array/object                         = 1 + max(child depth)
-empty array/object                   = 1
-```
-
-Maximum allowed depth = 64。
-
-### 14.3 Transaction Payload
-
-`transaction total write-value payload` = sum of §14.1 encoded sizes of every `writes[i].value`。
-
-Identity/request structural overhead is separately bounded by identity byte limits and transaction count limits and is NOT included in the 2 MiB write-value total。
-
-### 14.4 Game Entry State Payload
-
-Game Entry total Shared State payload = for every initial Record：
-
-```text
-UTF-8 bytes(namespace)
-+ UTF-8 bytes(key)
-+ encoded JSON bytes(value)
-```
-
-summed across all initial Records。
-
-### 14.5 Materialized Record Exhaustion
-
-At 16384 materialized Records：
-
-```text
-first write to a new Record → LIMIT_EXCEEDED / known no-commit
-write to existing Record    → allowed if all other limits pass
-```
-
----
+List and scan capture immutable record references at one revision before materializing pages. Concurrent puts replace records. No later page may observe newer values or versions. A transaction may be prepared incrementally, but all conditions and writes are admitted together. Failure before publication MUST leave all versions and the revision unchanged.
 
 ## 15. Subscription
 
@@ -900,12 +826,7 @@ Listener MAY reenter `read / readInitial / list / scan / commit / subscribe / cl
 
 ### 15.2 Bounded Queue / Overflow Profile
 
-Per subscription, undelivered **change-event** buffering after baseline capture is bounded by both：
-
-```text
-pending change event count <= 64
-pending change logical payload <= 8 MiB
-```
+Each subscription admits an initial change regardless of its size. A finite backlog window applies when further changes accumulate. A change currently being delivered counts toward that backlog.
 
 Pending change logical payload = sum, over buffered change records, of：
 
@@ -917,7 +838,7 @@ UTF-8 bytes(namespace)
 
 The baseline itself is not counted against this change queue bound；physical binding MAY stream/chunk baseline delivery。
 
-If enqueuing a change would exceed either bound：
+If another change would overflow the nonempty backlog, apply the following rules.
 
 ```text
 subscription becomes terminal(reason = "overflow")
@@ -1067,7 +988,7 @@ Hostra/PWA physical realization MAY differ, including validation/copy pass count
 
 Protocol MUST NOT be embedded into Renderer Data、Runtime Control、`frame.call()` or Hostra generic RPC application bus。
 
-Physical realization MUST serialize complete logical sends per binding so chunks from concurrent logical messages cannot reorder author-visible messages。It MUST place hard bounds on incomplete streams、chunks per stream、buffered physical bytes and adapter-queued units；exceeding or corrupting those bounds MUST terminalize only that physical binding。
+Physical senders MUST serialize logical messages and bound the number of streams, in-flight chunks and queued units. Corrupt or incomplete streams terminate only the affected binding.
 
 A valid protocol request envelope with an invalid logical method/parameter/key/transaction/subscription request MUST return `INVALID_REQUEST` and leave the binding usable。Invalid framing、wrong physical protocol、broken/truncated chunk sequence、impossible response correlation or invalid response body MUST terminalize the binding。
 
@@ -1130,7 +1051,7 @@ Game Package / Projection
 - Authority does not depend on GameEntry/document/platform manifest type
 
 Identity / Initial / Materialization
-- exact Unicode identity / UTF-8 bounds / no normalization
+- exact nonempty Unicode identity, no normalization
 - canonical UTF-8 Record ordering
 - current initially equals initial
 - runtime writes never mutate initialValue
@@ -1151,8 +1072,7 @@ Validation / Limits
 - one validation owner per untrusted boundary
 - validated representation isolated from caller mutation
 - no required repeated equivalent deep validation in trusted path
-- exact JSON size algorithm identical Hostra/PWA
-- exact depth algorithm identical Hostra/PWA
+- deep and wide JSON and multi-frame transactions are accepted across Hostra and PWA
 - numeric safe-integer exhaustion returns LIMIT_EXCEEDED / zero write
 - serialized Authority mutation path excludes avoidable serialization/listener delivery
 

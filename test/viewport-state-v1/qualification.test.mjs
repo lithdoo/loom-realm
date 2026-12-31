@@ -201,16 +201,17 @@ qualify("wire-schema", "exact Viewport State v1 representation and diagnostics",
     assert.equal(terminal.protocol, "viewport");
   });
 
-  await prove("fraction-local-fatal", async () => {
+  await prove("fraction-local-call-isolated", async () => {
     const carrier = createWriterCarrier();
     const renderer = createRendererDataPeer({
       binding: binding(carrier),
       handlers: rendererHandlers,
     });
-    const result = await renderer.viewport.sendState(viewport(640.9, 480));
-    assert.equal(result.kind, "terminal");
-    assert.equal(result.terminal.kind, "local-fatal");
+    assert.throws(() => renderer.viewport.sendState(viewport(640.9, 480)), { protocol: "viewport" });
     assert.equal(carrier.sent.length, 0);
+    const valid = viewport(640, 480);
+    assert.deepEqual(await renderer.viewport.sendState(valid), { kind: "sent" });
+    assert.deepEqual(carrier.sent.map(text => JSON.parse(text)), [valid]);
     await renderer.close();
   });
 

@@ -35,3 +35,7 @@ export {
   type JsonRpcRequest,
   type JsonRpcSuccessResponse,
 } from "./json-rpc.js";
+
+export { createFramedCarrier, createFramedJsonChannel } from "./framing.js";
+export { jsonByteLength } from "./json-text.js";
+export { JsonStreamReader } from "./json-stream.js";

@@ -52,7 +52,7 @@ Validation tests MUST prove：
 
 ```text
 channel non-empty
-channel UTF-8 <= 256 bytes
+long channel identity is preserved
 channel control chars rejected
 channel exact/case-sensitive/no-normalization
 '/' accepted as ordinary text
@@ -60,19 +60,18 @@ battle != battle/main
 leading/trailing/repeated '/' have no hidden normalization
 
 type non-empty
-type UTF-8 <= 128 bytes
+long event type identity is preserved
 type control chars rejected
 type exact/case-sensitive
 
 type does not affect routing
 
 payload valid JsonValue only
-payload <= 256 KiB encoded JSON
-payload depth <= 64
+payload crosses physical frames and preserves deep, wide JSON
 invalid numeric/non-JSON/cyclic values rejected
 ```
 
-Boundary tests MUST include exact-limit and one-over-limit values。
+Cover values on both sides of historical budgets. Both cases MUST succeed.
 
 ---
 
@@ -176,8 +175,7 @@ Tests MUST prove：
 ```text
 [] → INVALID_REQUEST
 duplicate exact channel → INVALID_REQUEST
->64 channels → LIMIT_EXCEEDED
-65th live subscription on one client → LIMIT_EXCEEDED
+more than 64 selectors and more than 64 live subscriptions on one client succeed
 
 full channel set validates before install
 no partially installed set
@@ -301,12 +299,7 @@ Different subscriptions MAY progress independently because each has its own seri
 
 ## 11. Backpressure / Overflow
 
-Per subscription exact limits：
-
-```text
-pending events <= 64
-pending logical bytes <= 8 MiB
-```
+Verify that an idle listener accepts a single event exceeding the backlog window. Exercise finite slow-consumer buffering independently of individual event size.
 
 Tests MUST cover count overflow and byte overflow separately。
 
@@ -450,7 +443,7 @@ Current v1 qualification MUST compare Hostra dedicated WebSocket and PWA dedicat
 ```text
 required Runtime capability cardinality/bootstrap availability
 channel/type validation
-payload limits/detachment
+payload validation and detachment
 source authenticity
 routing/multiplicity
 publish evidence

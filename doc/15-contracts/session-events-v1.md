@@ -150,7 +150,6 @@ Channel MUST：
 ```text
 be non-empty
 be valid Unicode scalar-value text
-UTF-8 encoded length <= 256 bytes
 not contain U+0000..U+001F or U+007F
 be compared case-sensitively by exact scalar sequence
 MAY contain '/'
@@ -203,7 +202,6 @@ Event type MUST：
 ```text
 be non-empty
 be valid Unicode scalar-value text
-UTF-8 encoded length <= 128 bytes
 not contain U+0000..U+001F or U+007F
 be compared case-sensitively by exact scalar sequence
 not depend on JS Symbol / constructor identity
@@ -225,16 +223,13 @@ Type-filtered subscriptions、type selector sets、type wildcard/prefix/regex ro
 channels.length == 0
     → INVALID_REQUEST
 
-channels.length > 64
-    → LIMIT_EXCEEDED
-
 duplicate exact channel identity
     → INVALID_REQUEST
 ```
 
 The Hub MUST validate the entire set before installing any part of the subscription。There MUST NOT be an author-visible partially installed channel set。
 
-A Runtime-scoped client MUST have at most 64 simultaneously live subscriptions。Attempting to establish the 65th live subscription MUST fail `LIMIT_EXCEEDED` before installation。
+The product owns the channel set and live subscription cardinality. The Hub validates the complete selector and preserves exact identity.
 
 ### 3.4 JsonValue / Payload
 
@@ -263,7 +258,7 @@ Date / Map / Set / class instance as semantic object
 cyclic graph
 ```
 
-Payload encoded JSON size MUST be <= 256 KiB。Container nesting depth MUST be <= 64。
+Payload size and nesting are product decisions. Adapters MUST use stack-safe validation and serialization.
 
 Encoded size = UTF-8 byte length of ECMAScript `JSON.stringify(value)` with no replacer and no pretty-print argument。
 
@@ -578,20 +573,7 @@ Different subscriptions are independent delivery lanes and MAY progress at diffe
 
 ## 10. Backpressure / Overflow
 
-Session Events MUST be bounded。
-
-Logical hard limits：
-
-```text
-channel UTF-8 bytes                    <= 256
-event type UTF-8 bytes                 <= 128
-single payload encoded JSON size       <= 256 KiB
-JsonValue nesting depth                <= 64
-channels per subscription              <= 64
-live subscriptions per client          <= 64
-pending events per subscription        <= 64
-pending logical bytes per subscription <= 8 MiB
-```
+Session Events bounds transport work and waiting backlog independently of logical event size. An idle subscription MUST admit a single valid event, including one larger than the backlog window. The implementation may bound additional pending events by count and logical bytes.
 
 Pending event = accepted/routed event not yet started in the listener。The currently active listener event is not counted as pending。
 
@@ -604,7 +586,7 @@ UTF-8 bytes(channel)
 + UTF-8 bytes(source.subsystemKey)
 ```
 
-If enqueuing one event would exceed either per-subscription pending bound：
+If an additional queued event would overflow a nonempty backlog, apply the following rules.
 
 ```text
 subscription → terminal("overflow")
@@ -669,7 +651,7 @@ INVALID_REQUEST
     malformed channel/type/payload/channels request
 
 LIMIT_EXCEEDED
-    normative size/count/capacity limit exceeded before acceptance/installation
+    subscription overflowed before establishment
 
 TERMINAL
     logical SessionEventClient or Hub is terminal
@@ -910,7 +892,7 @@ Publisher-supplied wire data MUST NOT be authoritative for `source.subsystemKey`
 
 Physical framing corruption、impossible correlation、wrong protocol or invalid response body MAY terminalize only the affected physical binding unless Hub invariants themselves are lost。
 
-A valid framed logical request with invalid channel/type/payload/channels MUST return `INVALID_REQUEST` or `LIMIT_EXCEEDED` as applicable and SHOULD leave the binding usable。
+A valid envelope with invalid channel, type, payload or selector MUST return INVALID_REQUEST and SHOULD leave the binding usable.
 
 Transport MUST NOT automatically retry application publish requests。
 
@@ -938,7 +920,7 @@ dedicated Events carrier
 All realizations MUST preserve：
 
 ```text
-channel/type grammar + limits
+channel/type grammar and exact identity
 source authenticity
 publish acceptance/evidence
 routing multiplicity
@@ -1004,8 +986,7 @@ Capability / Identity
 
 Identity / Validation
 - exact channel matching; '/' has no hierarchy semantics
-- channel/type UTF-8/control-character limits
-- JsonValue size/depth algorithm
+- identity grammar, deep and wide JSON, and large payloads over fragmented transports
 - payload detached from publisher and isolated between subscribers
 - source derived from bound Runtime identity; spoof attempt cannot alter source
 
@@ -1058,7 +1039,7 @@ Terminal / Close
 - Hub/Session terminal → hub-terminal
 
 Backpressure
-- 64 pending-event / 8 MiB bounds exact
+- idle subscription accepts an event larger than its backlog window
 - overflow terminals instead of silent drop
 - overflow does not block Hub publish admission lane indefinitely
 - unrelated subscriptions remain healthy

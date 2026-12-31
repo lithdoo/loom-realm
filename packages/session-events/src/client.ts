@@ -10,13 +10,13 @@ import type {
   SessionEventSubscriptionCloseReason,
 } from "./model.js";
 import {
-  SESSION_EVENT_LIMITS,
   validateChannels,
   validatePublish,
 } from "./validation.js";
 
 interface AttachedBinding {
   readonly generation: number;
+  readonly waiters: Set<() => void>;
   readonly binding: SessionEventPhysicalBinding;
 }
 
@@ -69,7 +69,6 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
   private generation = 0;
   private terminalValue = false;
   private hubTerminalValue = false;
-  private subscriptionSlots = 0;
   private readonly subscriptions = new Map<ClientSubscription, number>();
 
   get isTerminal(): boolean { return this.terminalValue || this.hubTerminalValue; }
@@ -79,7 +78,7 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     if (this.isTerminal) throw terminal();
     validateBinding(binding);
     this.detach();
-    const attached = Object.freeze({ generation: ++this.generation, binding });
+    const attached = Object.freeze({ generation: ++this.generation, binding, waiters: new Set<() => void>() });
     this.current = attached;
     void binding.terminal.then(
       (reason) => this.bindingTerminated(attached, reason),
@@ -92,6 +91,10 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     if (attached === null) return;
     this.current = null;
     this.generation += 1;
+    if (attached) {
+      for (const cancel of attached.waiters) cancel();
+      attached.waiters.clear();
+    }
     for (const [subscription, generation] of [...this.subscriptions]) {
       if (generation === attached.generation) subscription.terminal("binding-terminal");
     }
@@ -107,6 +110,10 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     const attached = this.current;
     this.current = null;
     this.generation += 1;
+    if (attached) {
+      for (const cancel of attached.waiters) cancel();
+      attached.waiters.clear();
+    }
     try { void Promise.resolve(attached?.binding.close()).catch(() => undefined); } catch {}
   }
 
@@ -121,8 +128,9 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
         validated.type,
         validated.payload,
       );
-      dispatched = operation.dispatched;
-      result = operation.result;
+      dispatched = this.observe(attached, operation.dispatched);
+      result = this.observe(attached, operation.result);
+      void result.catch(() => undefined);
     } catch (error) {
       if (this.same(attached) && isSessionEventFailure(error)) throw error;
       throw unavailable();
@@ -130,21 +138,12 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     try {
       await dispatched;
     } catch (error) {
-      void result.catch(() => undefined);
       if (!this.same(attached)) throw unavailable();
       if (isSessionEventFailure(error)) throw toLocalFailure(error);
       throw unavailable();
     }
     try {
-      await Promise.race([
-        result,
-        attached.binding.terminal.then(() => {
-          throw sessionEventError("OUTCOME_UNKNOWN", "Session Event publish outcome is unknown");
-        }),
-      ]);
-      if (!this.same(attached)) {
-        throw sessionEventError("OUTCOME_UNKNOWN", "Session Event publish outcome is unknown");
-      }
+      await result;
     } catch (error) {
       if (!this.same(attached)) {
         throw sessionEventError("OUTCOME_UNKNOWN", "Session Event publish outcome is unknown");
@@ -163,15 +162,7 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     }
     const validated = validateChannels(channels);
     const attached = this.admit();
-    if (this.subscriptionSlots >= SESSION_EVENT_LIMITS.subscriptionsPerClient) {
-      throw sessionEventError("LIMIT_EXCEEDED", "Live subscription limit exceeded");
-    }
-    this.subscriptionSlots += 1;
-    let released = false;
     const release = () => {
-      if (released) return;
-      released = true;
-      this.subscriptionSlots -= 1;
       this.subscriptions.delete(wrapper);
     };
     const wrapper = new ClientSubscription(release);
@@ -179,11 +170,11 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     let unblock!: () => void;
     const exposure = new Promise<void>((resolve) => { unblock = resolve; });
     try {
-      const inner = await attached.binding.subscribe(validated, async (event: SessionEvent) => {
+      const inner = await this.observe(attached, attached.binding.subscribe(validated, async (event: SessionEvent) => {
         await exposure;
         if (!exposed || !wrapper.isActive || !this.same(attached)) return;
         return listener(event);
-      });
+      }), (late) => late.close());
       if (!this.same(attached)) {
         wrapper.terminal("binding-terminal");
         inner.close();
@@ -199,6 +190,7 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
         wrapper.terminal(early);
         throw establishmentFailure(early);
       }
+      if (!this.same(attached) || !wrapper.isActive) throw unavailable();
       exposed = true;
       unblock();
       return wrapper;
@@ -211,6 +203,25 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
       if (isSessionEventFailure(error)) throw toLocalFailure(error);
       throw unavailable();
     }
+  }
+
+  // One terminal observer per binding. Completed calls leave no callback
+  // behind on a long-lived terminal promise. Detached calls never wait for
+  // a non-responsive transport or deliver its late subscription handles.
+  private observe<T>(attached: AttachedBinding, pending: Promise<T>, late?: (value: T) => void): Promise<T> {
+    const waiters = attached.waiters;
+    return new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(unavailable());
+      if (this.same(attached)) waiters.add(cancel);
+      else cancel();
+      void pending.then(
+        (value) => {
+          if (waiters.delete(cancel)) resolve(value);
+          else { try { late?.(value); } catch {} }
+        },
+        (error) => { if (waiters.delete(cancel)) reject(error); },
+      );
+    });
   }
 
   private admit(): AttachedBinding {
@@ -230,6 +241,10 @@ export class ReplaceableSessionEventClient implements SessionEventClient {
     if (this.current !== attached) return;
     this.current = null;
     this.generation += 1;
+    if (attached) {
+      for (const cancel of attached.waiters) cancel();
+      attached.waiters.clear();
+    }
     if (reason === "hub-terminal") this.hubTerminalValue = true;
     for (const [subscription, generation] of [...this.subscriptions]) {
       if (generation === attached.generation) subscription.terminal(reason);

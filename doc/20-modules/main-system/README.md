@@ -50,4 +50,4 @@ Main 不消费 raw installation document、Shared State values、Save/Load docum
 
 Current semantics 入口：[Runtime Control](../../15-contracts/runtime-control-profile-v1.md) · [Frame / Call](../../15-contracts/frame-call-protocol-v1.md) · [Renderer Control v2](../../15-contracts/main-renderer-control-v2.md) · [Data Connection](../../15-contracts/renderer-subsystem-data-connection-v1.md) · [Renderer Data v3](../../15-contracts/renderer-data-profile-v3.md) · [Shared State v1](../../15-contracts/shared-state-v1.md)。
 
-验证由对应 workspace、integration 与 qualification suites 承担。现有 `test:mXX` 名称只是兼容 command alias；是否需要 requalification 由具体 behavior/qualification-input change 与 subject/staleness 决定，历史 ledger 只作 evidence。
+运行 `npm run test:core` 验证工作区与集成路径。跨模块验证见[测试策略](../../30-development/testing.md)。代码或测试输入变化后，按[资格规则](../../30-development/qualification.md)判断哪些证据需要更新。

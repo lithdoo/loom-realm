@@ -28,7 +28,12 @@ for (const workspace of ordered) {
   if (!workspace.manifest.scripts?.build) {
     throw new Error(`${workspace.name} has no build script`);
   }
-  runNpm(["run", "build", "-w", workspace.name]);
+  // The standalone hook builds fsdb for an isolated invocation. The ordered
+  // clean build has already done that. Preserve any other lifecycle hooks.
+  const { prebuild, postbuild } = workspace.manifest.scripts;
+  const redundant = prebuild === "npm run build -w @loomrealm/fsdb" && !postbuild &&
+    workspace.manifest.dependencies?.["@loomrealm/fsdb"] && selected.some(w => w.name === "@loomrealm/fsdb");
+  runNpm(["run", "build", "-w", workspace.name, ...(redundant ? ["--ignore-scripts"] : [])]);
   await access(path.join(workspace.directory, "dist"));
 }
 

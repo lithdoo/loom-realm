@@ -87,12 +87,12 @@ cancelable === undefined
 → false
 
 zIndex === undefined
-→ 2_147_483_646
+→ 0
 ```
 
 只有显式 `cancelable: true` 才允许 user cancel settlement。
 
-`zIndex` 控制该实例唯一 Dialogue RenderDomain 的 stacking value。调用方可以根据自己的业务 Presentation composition 选择任意 Render Update v1 合法 int32；该值只在构造时确定，实例 lifetime 内保持不变。v0 不提供运行中 setter，也不允许单个 Conversation 覆盖 session `zIndex`。
+`zIndex` 控制该实例唯一 Dialogue RenderDomain 的 stacking value。调用方可以根据自己的业务 Presentation composition 选择任意 Render Update v1 合法的有符号安全整数；该值只在构造时确定，实例 lifetime 内保持不变。v0 不提供运行中 setter，也不允许单个 Conversation 覆盖 session `zIndex`。
 
 ## 2. Lifetime
 
@@ -128,7 +128,7 @@ CLOSED
 
 History UI 是 ACTIVE 内部的 interaction mode，不创建第二个 public operation。
 
-同一实例同时最多一个 active Conversation。第二个并发 `openConversation()` 必须在创建第二套 interaction resources 前失败；v0 不定义 queue、replace、stack 或 nested Conversation。
+`openConversation()` 一经调用即独占实例，直至本次操作失败或结束。等待首次订阅期间禁止写入 History 和重复打开。若收到 `close()`、Frame 或 Scope abort，操作立即拒绝，迟到的订阅直接释放。不同实例间的 Conversation ID 也必须互异，避免广播提交串入其他实例。第二个并发 `openConversation()` 必须在创建第二套 interaction resources 前失败；v0 不定义 queue、replace、stack 或 nested Conversation。
 
 Conversation settle 只结束当前 `openConversation()`：
 
@@ -247,7 +247,7 @@ MUST NOT derive gameplay behavior from data
 
 `RPGDialogue` 为每次成功开始的 `openConversation()` 分配新的内部 `conversationId`。它只用于当前 interaction correlation 与 Presentation-local reset，不由 caller 提供，也不出现在 `ConversationResultV0` 中。
 
-`conversationId` 在同一个 `RPGDialogue` instance lifetime 内 MUST NOT 复用。具体字符串格式、分配算法与 counter/UUID 选择属于 private implementation；只要满足当前 Render attr limits 与 lifetime 内 non-reuse 即可。
+`conversationId` 在同一个 `RPGDialogue` 实例的生命周期内不得复用。具体字符串格式和分配方式由实例决定。
 
 新的 `conversationId` 至少重置：
 
@@ -462,7 +462,7 @@ optional: speakerName
 
 Optional member omitted or explicitly `undefined` is equivalent to absent。若 optional member 提供非-`undefined` 值，则必须满足其声明类型。Required member 缺失或为 `undefined` 必须拒绝；尤其 `data` 不自动 default 为 `{}`。
 
-`choices`、`characters` 以及 `setHistory()` 的 `entries` 必须是数组；RPG Dialogue 不接受 array-like/object coercion。`active` 必须是 boolean；`enabled` 提供时必须是 boolean；`cancelable` 提供时必须是 boolean。`zIndex` 提供时必须是 `-2_147_483_648..2_147_483_647` 范围内的 integer。v0 不做 string/number/boolean coercion，也不 clamp/round `zIndex`。
+`choices`、`characters` 以及 `setHistory()` 的 `entries` 必须是数组；RPG Dialogue 不接受 array-like/object coercion。`active` 必须是 boolean；`enabled` 提供时必须是 boolean；`cancelable` 提供时必须是 boolean。`zIndex` 提供时必须是 JavaScript 安全整数。v0 不做 string/number/boolean coercion，也不 clamp/round `zIndex`。
 
 ### 7.2 String and identity rules
 
@@ -479,7 +479,7 @@ entryId
 统一要求：
 
 ```text
-1..128 UTF-8 bytes
+nonempty Unicode scalar string
 case-sensitive exact identity
 no normalization
 ```
@@ -497,7 +497,7 @@ DialogueHistoryEntryV0.speakerName
 DialogueHistoryEntryV0.text
 ```
 
-允许空字符串；提供时必须满足 Render Update v1 attr value 的 `0..4096` UTF-8-byte limit。RPG Dialogue 必须在自身 boundary 提前拒绝超限值，而不是依赖 Renderer protocol failure。
+允许空字符串，校验 Unicode 码点的合法性。文本与 ID 长度由产品决定。
 
 ### 7.3 Collection and data rules
 
@@ -521,9 +521,7 @@ choices.length > 0
 → MUST contain at least one enabled choice
 ```
 
-Caller-owned `ConversationContentV0.data`、`ConversationChoiceV0.data`、`DialogueCharacterV0.data` 都是 required plain `JsonObject` transport value，并必须满足 Render Update v1 对 RenderNode `data` 的 JSON validity、depth/member/byte limits。RPG Dialogue 不检查业务 schema 意义，但必须检查其 transport legality。
-
-完整 retained projection 还必须满足 Render Update v1 的 node count、key/tag/attrs、tree depth 与 message/payload limits；超限 request / History replacement 必须在发布对应新的 Render state 前失败。
+Conversation、Choice 和 Character 的 `data` 必须是普通 JSON 对象。运行时用显式栈检查对象、数组、数值和 Unicode，拒绝循环引用、稀疏数组和访问器。产品自行决定文本、历史条数、嵌套层数和对象预算。对话库直接提交实际投影，不估算虚构的快照信封。
 
 ### 7.4 Atomic preflight
 

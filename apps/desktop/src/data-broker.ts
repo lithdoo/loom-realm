@@ -9,8 +9,6 @@ import type {
 import type { HostraRuntimeDataProvisioner } from "@loomrealm/game-launcher-hostra";
 import {
   createDesktopDataWebSocketPair,
-  DEFAULT_DATA_BUFFER_POLICY,
-  type DataBufferPolicy,
   type DesktopDataWebSocketPair,
 } from "./data-websocket.js";
 import { DesktopRendererDataBinding } from "./renderer-data-binding.js";
@@ -62,7 +60,6 @@ interface Slot {
 }
 
 export interface DesktopDataBrokerOptions {
-  readonly bufferPolicy?: DataBufferPolicy;
   readonly candidateId?: () => string;
   readonly observeCandidate?: (event: Readonly<{
     type: "preparing" | "physical" | "prepared" | "current" | "retired";
@@ -86,19 +83,11 @@ export class DesktopDataConnectionBroker {
   private readonly provisioners = new WeakMap<HostedRuntime, HostraRuntimeDataProvisioner>();
   private readonly renderers = new Map<string, DesktopRendererCandidateBinding>();
   private readonly slots = new Map<string, Slot>();
-  private readonly policy: DataBufferPolicy;
   private readonly mintCandidateId: () => string;
   private readonly observeCandidate: NonNullable<DesktopDataBrokerOptions["observeCandidate"]>;
   private closed = false;
 
   constructor(options: DesktopDataBrokerOptions = {}) {
-    this.policy = options.bufferPolicy ?? DEFAULT_DATA_BUFFER_POLICY;
-    if (
-      !Number.isSafeInteger(this.policy.maxMessages) || this.policy.maxMessages <= 0 ||
-      !Number.isSafeInteger(this.policy.maxBytes) || this.policy.maxBytes <= 0
-    ) {
-      throw new TypeError("Invalid Desktop Data buffer policy");
-    }
     this.mintCandidateId = options.candidateId ?? (() => randomBytes(24).toString("base64url"));
     this.observeCandidate = options.observeCandidate ?? (() => {});
     this.sink = Object.freeze({
@@ -126,7 +115,7 @@ export class DesktopDataConnectionBroker {
     }
     let renderer = this.renderers.get(rendererControlToken);
     if (renderer === undefined) {
-      renderer = new DesktopRendererDataBinding(this.policy);
+      renderer = new DesktopRendererDataBinding();
       this.renderers.set(rendererControlToken, renderer);
       for (const [token, stale] of this.renderers) {
         if (token === rendererControlToken || token === this.authority?.rendererControlToken) continue;
@@ -263,7 +252,6 @@ export class DesktopDataConnectionBroker {
   private async prepareCandidate(slot: Slot, candidate: Candidate): Promise<void> {
     try {
       const physical = await createDesktopDataWebSocketPair(
-        this.policy,
         (cause) => this.onPhysicalFailure(slot, candidate, cause),
       );
       candidate.physical = physical;

@@ -260,23 +260,14 @@ session-termination-no-forced-resume
 
 ---
 
-## 9. Hard Limits
+## 9. JSON representation and delivery
 
-Each exactly-at-limit / one-over-limit：
+Valid product data must cross the former boundaries successfully.
 
 ```text
-actual-json-text-message-1mib
-json-depth-64
-business-jsonvalue-512kib
-json-string-256kib
-object-key-256-bytes
-array-elements-16384
-object-members-16384
-frame-id-128-bytes
-activation-id-128-bytes
-target-subsystem-key-256-bytes
-frame-failure-code-128
-frame-failure-message-4096
+multi-frame-json-roundtrip
+deep-and-wide-json
+long-identities-and-diagnostic-strings
 request-id-max-safe-integer
 ```
 
@@ -290,7 +281,7 @@ unsafe-integer-rejected
 unpaired-surrogate-rejected
 jsonrpc-batch-rejected
 invalid-response-is-protocol-fatal
-outbound-shared-dag-size-preflight-bounded
+outbound-shared-dag-preserves-serialized-occurrences
 ```
 
 Source duplicate-member correction：
@@ -329,8 +320,8 @@ subsystem-return-deadline-present
 Common：
 
 ```text
-deadline-min-1000ms
-deadline-max-300000ms
+positive-deadlines-below-one-second-and-above-five-minutes
+invalid-or-unrepresentable-timer-delay-rejected
 deadline-integer-only
 deadline-stable-for-connection
 deadline-not-in-rpc-params
@@ -403,7 +394,7 @@ no-adapter-duplicate
 no-adapter-retry
 no-jsonrpc-batch
 sender-emits-compact-json
-actual-text-byte-hard-limit
+ordered-fragments-preserve-application-message
 oversize-protocol-failure
 connection-loss-propagated
 ```
@@ -423,7 +414,7 @@ ordered-per-direction
 no-adapter-duplicate
 no-adapter-retry
 no-jsonrpc-batch
-actual-utf8-text-byte-hard-limit
+ordered-fragments-preserve-application-message
 structured-object-payload-rejected
 undefined-bigint-application-host-object-not-representable
 connection-loss-propagated

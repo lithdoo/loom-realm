@@ -296,6 +296,41 @@ class DataElement extends EventElement {
   }
 }
 
+test("deep committed trees and JSON can mount, compare and patch without recursive walks", () => {
+  const document = fakeDocument();
+  document.createElement = () => new DataElement();
+  const failures = [];
+  const projector = new WebProjector({
+    document,
+    resourceClient: { async resource() { throw new Error("unused"); } },
+    reportFailure: (cause) => failures.push(cause),
+  });
+  const store = new RendererRenderStore(4);
+  store.beginCarrier();
+  assert.equal(store.onDomains({ type: "render.domains", domains: ["domain"] }).kind, "accepted");
+  const project = () => {
+    const source = { read: () => view(store.readPresentationFacts().domains[0].roots) };
+    projector.reevaluate(source, () => {});
+    assert.deepEqual(failures, []);
+  };
+  let data = { value: 1 };
+  for (let i = 0; i < 10_000; i++) data = { inner: [data] };
+  let root = { ...node("leaf"), data };
+  for (let i = 0; i < 5_000; i++) root = { ...node("n" + i), children: [root] };
+  assert.equal(store.onSnapshot({ type: "render.snapshot", domainId: "domain", revision: 1, zIndex: 0, roots: [root] }).kind, "accepted");
+  project();
+  let leaf = document.body.children[0];
+  while (leaf.children.length) leaf = leaf.children[0];
+  assert.equal(store.onPatch({
+    type: "render.patch", domainId: "domain", baseRevision: 1, revision: 2,
+    ops: [{ op: "update", key: "leaf", attrs: { set: { check: "patched" } }, data: { set: data } }],
+  }).kind, "accepted");
+  project();
+  assert.equal(leaf.getAttribute("check"), "patched");
+  assert.equal(leaf.dataCalls, 1);
+  projector.teardown();
+});
+
 function storeProjectorHarness(t, data = { nested: { list: [1, { a: 2, b: 3 }] } }) {
   const document = fakeDocument();
   document.createElement = () => new DataElement();

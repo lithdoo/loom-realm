@@ -8,8 +8,8 @@ export interface HostraEvent {
 }
 
 export interface HostraRpc {
-  openWindow(options: Readonly<{ id: string; title?: string; width?: number; height?: number; loadUrl: string }>): Promise<string>;
-  closeWindow(windowId: string): Promise<boolean>;
+  openWindow(options: Readonly<{ id: string; title?: string; width?: number; height?: number; loadUrl: string }>, signal?: AbortSignal): Promise<string>;
+  closeWindow(windowId: string, signal?: AbortSignal): Promise<boolean>;
   call(method: "getHostState" | "getAllWindows", params?: Readonly<Record<string, unknown>>): Promise<unknown>;
   onEvent(listener: (event: HostraEvent) => void): () => void;
   readonly closed: Promise<unknown>;
@@ -34,17 +34,20 @@ function validatePort(raw: string): number {
   return port;
 }
 
-export async function connectHostraRpc(): Promise<HostraRpc> {
+export async function connectHostraRpc(signal?: AbortSignal): Promise<HostraRpc> {
+  signal?.throwIfAborted();
   const port = validatePort(requiredEnvironment("HOSTRA_RPC_PORT"));
   const token = requiredEnvironment("HOSTRA_RPC_TOKEN");
   const endpoint = new URL(`ws://127.0.0.1:${port}/`);
   endpoint.searchParams.set("token", token);
   const socket = new WebSocket(endpoint);
   await new Promise<void>((resolve, reject) => {
-    const opened = () => { socket.off("error", failed); resolve(); };
-    const failed = (cause: unknown) => { socket.off("open", opened); reject(cause); };
+    const opened = () => { signal?.removeEventListener("abort", abort); socket.off("error", failed); resolve(); };
+    const failed = (cause: unknown) => { signal?.removeEventListener("abort", abort); socket.off("open", opened); reject(cause); };
+    const abort = () => { reject(signal!.reason); socket.terminate(); };
     socket.once("open", opened);
     socket.once("error", failed);
+    signal?.addEventListener("abort", abort, { once: true });
   });
 
   let requestId = 0;
@@ -83,25 +86,31 @@ export async function connectHostraRpc(): Promise<HostraRpc> {
   socket.once("close", (code, reason) => finish(new Error(`Hostra RPC closed (${code}${reason.length > 0 ? `: ${reason.toString()}` : ""})`)));
   socket.once("error", (cause) => finish(cause));
 
-  const call = (method: string, params: Readonly<Record<string, unknown>> = {}): Promise<unknown> => {
+  const call = (method: string, params: Readonly<Record<string, unknown>> = {}, signal?: AbortSignal): Promise<unknown> => {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (terminal !== null || socket.readyState !== WebSocket.OPEN) return Promise.reject(terminal ?? new Error("Hostra RPC unavailable"));
     const id = ++requestId;
-    return new Promise((resolve, reject) => {
+    const abort = () => pending.get(id)?.reject(signal!.reason);
+    return new Promise<unknown>((resolve, reject) => {
       pending.set(id, { resolve, reject });
+      signal?.addEventListener("abort", abort, { once: true });
       socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }), (error) => {
         if (error == null) return;
         pending.delete(id);
         reject(error);
       });
+    }).finally(() => {
+      signal?.removeEventListener("abort", abort);
+      pending.delete(id);
     });
   };
   const rpc: HostraRpc = {
-    openWindow: async (options: Readonly<{ id: string; title?: string; width?: number; height?: number; loadUrl: string }>) => {
-      const result = await call("openWindow", options);
+    openWindow: async (options, signal) => {
+      const result = await call("openWindow", options, signal);
       if (typeof result !== "string") throw new TypeError("Invalid Hostra openWindow response");
       return result;
     },
-    closeWindow: async (windowId: string) => (await call("closeWindow", { windowId })) === true,
+    closeWindow: async (windowId, signal) => (await call("closeWindow", { windowId }, signal)) === true,
     call: (method: "getHostState" | "getAllWindows", params: Readonly<Record<string, unknown>> = {}) => call(method, params),
     onEvent(listener: (event: HostraEvent) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     closed,

@@ -26,28 +26,27 @@ const literal = <T extends string>(
   return value as T;
 };
 const id = (value: unknown, name: string): string =>
-  stringValue(value, name, 128);
+  stringValue(value, name);
 
 export function hello(value: unknown): M.SubsystemHelloParamsV1 {
   const o = objectValue(value);
   exact(o, ["key", "bootstrapToken", "protocolVersions"]);
   const versions = member(o, "protocolVersions");
-  if (
-    !Array.isArray(versions) ||
-    versions.length < 1 ||
-    versions.length > 16 ||
-    versions.some((v) => !Number.isSafeInteger(v) || v < 1) ||
-    new Set(versions).size !== versions.length
-  )
+  if (!Array.isArray(versions) || !versions.length)
     throw new ProfileError("Invalid protocolVersions");
+  const checked = new Set<number>();
+  for (const v of versions) {
+    if (!Number.isSafeInteger(v) || v < 1 || checked.has(v))
+      throw new ProfileError("Invalid protocolVersions");
+    checked.add(v);
+  }
   return {
-    key: stringValue(member(o, "key"), "key", 256),
+    key: stringValue(member(o, "key"), "key"),
     bootstrapToken: stringValue(
       member(o, "bootstrapToken"),
       "bootstrapToken",
-      4096,
     ),
-    protocolVersions: [...versions] as number[],
+    protocolVersions: [...checked],
   };
 }
 export function helloResult(value: unknown): M.SubsystemHelloResultV1 {
@@ -83,7 +82,7 @@ export function status(value: unknown): M.SubsystemRuntimeStatusV1 {
   const e = objectValue(member(o, "error"), "error");
   exact(e, ["code"], ["message"]);
   const message = Object.prototype.hasOwnProperty.call(e, "message")
-    ? stringValue(member(e, "message"), "message", 4096, true)
+    ? stringValue(member(e, "message"), "message", true)
     : undefined;
   return {
     state: "failed",
@@ -97,7 +96,7 @@ function failure(value: unknown): M.FrameFailure {
   const o = objectValue(value);
   exact(o, ["code"], ["message", "data"]);
   const message = Object.prototype.hasOwnProperty.call(o, "message")
-    ? stringValue(member(o, "message"), "message", 4096, true)
+    ? stringValue(member(o, "message"), "message", true)
     : undefined;
   const data = Object.prototype.hasOwnProperty.call(o, "data")
     ? businessValue(member(o, "data"))
@@ -165,7 +164,6 @@ export function params(
         targetSubsystemKey: stringValue(
           member(o, "targetSubsystemKey"),
           "targetSubsystemKey",
-          256,
         ),
         input: businessValue(member(o, "input")),
       };

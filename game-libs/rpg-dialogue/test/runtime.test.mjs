@@ -27,7 +27,7 @@ test("canonical tree, attrs, caller data, defaults, and custom zIndex are exact"
     choices: [choice("yes", { data: choiceData }), choice("no", { enabled: false })],
   }));
   const state = fixture.latest();
-  assert.equal(state.zIndex, 2_147_483_646);
+  assert.equal(state.zIndex, 0);
   assert.deepEqual(state.roots.map((node) => node.tag), ["lr-dialogue-view"]);
   const root = state.roots[0];
   assert.equal(root.key, "dialogue");
@@ -112,6 +112,43 @@ test("controls are stable, READY/CLOSED no-op, and commands never queue or repla
     assert.doesNotThrow(() => controls[action]());
   }
   assert.equal(fixture.operations.length, operationCount);
+});
+
+test("a pending subscription reserves the dialogue and cannot resurrect it after close or abort", async () => {
+  for (const stop of ["close", "scope", "frame"]) {
+    const fixture = harness();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const subscribe = fixture.scope.events.subscribe;
+    fixture.scope.events.subscribe = async (...args) => {
+      await gate;
+      return subscribe(...args);
+    };
+    const first = fixture.dialogue.openConversation(request());
+    await assert.rejects(fixture.dialogue.openConversation(request()), /already active/);
+    assert.throws(() => fixture.dialogue.setHistory([]), /READY/);
+    if (stop === "close") fixture.dialogue.close();
+    else fixture[stop + "Controller"].abort();
+    await assert.rejects(first);
+    release();
+    await turn();
+    assert.equal(fixture.counts().listenerCloses, 1);
+    assert.equal(fixture.counts().domainCreates, 0);
+    await assert.rejects(fixture.dialogue.openConversation(request()));
+  }
+});
+
+test("broadcast submit cannot accept another instance's conversation", async () => {
+  const a = harness();
+  const b = harness();
+  const first = await openStarted(a, request());
+  const second = await openStarted(b, request());
+  assert.notEqual(conversationId(a), conversationId(b));
+  a.submit(conversationId(b));
+  assert.equal(a.states.length, 1);
+  a.submit(conversationId(a));
+  b.submit(conversationId(b));
+  await Promise.all([first.pending, second.pending]);
 });
 
 test("second concurrent open rejects asynchronously without replacing the active projection", async () => {

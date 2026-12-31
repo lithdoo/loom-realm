@@ -135,7 +135,7 @@ Event 不得投到未声明该 event 的 canonical node。
 Dialogue RenderDomain 的默认 stacking value 是：
 
 ```ts
-const DEFAULT_RPG_DIALOGUE_Z_INDEX = 2_147_483_646;
+const DEFAULT_RPG_DIALOGUE_Z_INDEX = 0;
 ```
 
 实际值来自构造 options：
@@ -145,9 +145,9 @@ effective zIndex
 = options.zIndex ?? DEFAULT_RPG_DIALOGUE_Z_INDEX
 ```
 
-`options.zIndex` 由 API contract 校验为 Render Update v1 合法 int32。调用方拥有本业务 Presentation composition 的 stacking policy，可以显式选择任意合法 int32；Dialogue 不替业务推断 Map、Battle、overlay 或其他 RenderDomain 的相对层级。
+`options.zIndex` 由 API contract 校验为 Render Update v1 合法的有符号安全整数。调用方拥有本业务 Presentation composition 的 stacking policy，可以显式选择任意合法的有符号安全整数；Dialogue 不替业务推断 Map、Battle、overlay 或其他 RenderDomain 的相对层级。
 
-第一次创建 Domain 时必须使用该 effective `zIndex` 建立 retained state；同一 `RPGDialogue` instance lifetime 内不得改变。v0 不提供运行中 `zIndex` setter，也不允许单个 Conversation 覆盖它。默认值保留 `2_147_483_647` 作为更高一级 stacking 空间只是默认 composition convenience；调用方显式覆盖后由调用方自己承担相对 stacking 语义。
+第一次创建 Domain 时必须使用该 effective `zIndex` 建立 retained state；同一 `RPGDialogue` instance lifetime 内不得改变。v0 不提供运行中 `zIndex` setter，也不允许单个 Conversation 覆盖它。
 
 ```text
 RPGDialogue
@@ -729,11 +729,9 @@ construct
 - `receiveRenderEvent()` 只处理 transient presentation impulse，不把 event 当 retained state 或 replay source；
 - 不得把 dynamic node 的 private Render key 当作业务 identity 或持久化标识。
 
-## 15. Attr/data limits
+## 15. 属性和数据校验
 
-Dialogue-owned semantic strings进入 `RenderNode.attrs`，必须满足 Render Update v1 的 attr validation/UTF-8 limits。RPG Dialogue 应在 Subsystem boundary 提前拒绝会产生非法 RenderNode 的输入。
-
-Caller-owned Conversation / Character / Choice `data` 必须满足对应 RenderNode `data` 的 JSON transport limits。
+投影属性必须包含合法 Unicode 标量。Conversation、Character 和 Choice 的数据必须是合法的 JSON 对象。内容规模、历史条数与显示策略由产品决定。
 
 这些限制属于 transport compatibility，不授权 Dialogue 解释 caller schema。
 

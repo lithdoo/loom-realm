@@ -26,6 +26,9 @@ test("PWA manifest and executable graph are closed, relative and install-time en
     formatVersion: 1,
     subsystems: [{ key: "root", module: "root/main.mjs" }],
   });
+  const longModule = Array(4).fill("a".repeat(140)).join("/") + ".mjs";
+  const manifest = { formatVersion: 1, subsystems: [{ key: "😀".repeat(300), module: longModule }] };
+  assert.deepEqual(parsePwaLaunchManifestV1(JSON.stringify(manifest)), manifest);
   for (const invalid of [
     '{"formatVersion":1,"subsystems":[],"extra":true}',
     '{"formatVersion":2,"subsystems":[]}',
@@ -117,7 +120,7 @@ test("PWA PREPARE exact-joins keys and freezes logical/state/physical projection
     const prepared = await preparePwaGame({ installationId: "install" }, {
       expectedServiceWorker: { protocolVersion: 1, buildId: "build", generation: "generation" },
       openPublishedInstallation: async () => installation,
-      runnerPolicy: { helloDeadlineMs: 100, frameDeadlineMs: 1000, terminalCleanupDeadlineMs: 100 },
+      runnerPolicy: { helloDeadlineMs: 100, frameDeadlineMs: 999, terminalCleanupDeadlineMs: 300_001 },
       resolveModuleUrl(logical) { resolutions += 1; return `https://game.test/_lr/internal/executables/install/${logical}`; },
     });
     assert.equal(resolutions, 1);

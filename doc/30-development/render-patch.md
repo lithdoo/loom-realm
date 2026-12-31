@@ -54,7 +54,7 @@ publishProjection(domain, {
 
 MSC 应在同一模拟帧汇总相机、排名、布局和动态对象的变化。合并同键的更新，过滤已删除目标。若删除父节点时要保留某个孩子，先移出该孩子。创建锚点后才能使用它。依赖更复杂时直接按所需顺序构造 `ops`，包括穿插的 `update`。只有引用变化时先检查实际改变的字段，避免重发整张地图或动画表。槽位常驻时可更新其显示状态，删除后再创建则分配新键。发布抛错时保持缓存原样，沿用业务事务的失败处理。
 
-框架只接收已确定的变更。静态资源缓存、动态节点生命周期、层级和排名规则由 MSC 决定。本轮未改游戏项目。手写的 `RenderDomain` 类型替身需要补充 `patch` 方法。升级时配套构建 data、subsystem 和 renderer，沿用 Renderer Data Profile v3。独立仓库的 `fbf75a08` 已包含 `13f357b3` 的 PWA 容量调整，安装上限为 16,384 条内容、512 MiB 总量，单对象仍为 64 MiB。
+框架只接收已确定的变更。静态资源缓存、动态节点生命周期、层级和排名规则由 MSC 决定。本轮未改游戏项目。手写的 `RenderDomain` 类型替身需要补充 `patch` 方法。升级时配套构建 data、subsystem 和 renderer，沿用 Renderer Data Profile v3。PWA 安装交付见[当前构建与下载设计](../20-modules/pwa-host/bundle-download.md)。
 
 ## 成本边界
 
@@ -66,9 +66,11 @@ Web Projector 对相邻两次实际投影的可信 Store 树做比较。根顺�
 
 Windows x64，AMD Ryzen AI 9 365，Node.js 24.19.0，npm 10.9.2。首次测量的基线为 `f2a2440a`，表中的新实现为 `fbf75a08`。基准脚本 Git blob 为 `2e16c95f`，该次 stage、Store 和 Manager 源文件分别为 `8b494840`、`74fc63b5`、`b882b0f5`。在两个版本的独立目录中使用同一份 `scripts/benchmark-render-patch.mjs`。旧版需先放入该脚本，会自动跳过尚未实现的 author patch。
 
+当时的验证命令为 `corepack npm run test:m11:qualification`。在当前版本运行同一基准脚本时，可先用以下命令构建和验证框架。
+
 ```sh
 corepack npm ci
-corepack npm run test:m11:qualification
+corepack npm run test:core
 node scripts/benchmark-render-patch.mjs 50
 ```
 

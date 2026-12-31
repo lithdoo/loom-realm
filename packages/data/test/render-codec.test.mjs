@@ -197,7 +197,14 @@ test("fresh patch fields reject unknown members and strict outgoing deltas never
     delete target.__proto__;
   }
   let reads = 0;
-  Object.defineProperty(delta, "remove", { enumerable: true, get() { reads++; return ["x"]; } });
+  Object.defineProperty(delta, "remove", { configurable: true, enumerable: true, get() { reads++; return ["x"]; } });
   assert.throws(() => encodeForRole(patch, "subsystem"), /enumerable data property: remove/);
+  delete delta.remove;
+  for (const [target, name] of [[patch.ops, "0"], [update, "op"], [delta.set, "elapsed"]]) {
+    const original = Object.getOwnPropertyDescriptor(target, name);
+    Object.defineProperty(target, name, { configurable: true, enumerable: true, get() { reads++; return original.value; } });
+    assert.throws(() => encodeForRole(patch, "subsystem"));
+    Object.defineProperty(target, name, original);
+  }
   assert.equal(reads, 0);
 });

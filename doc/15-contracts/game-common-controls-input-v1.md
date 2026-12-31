@@ -38,8 +38,8 @@ Session Event payload 是 `{ domainId, targetKey, data }`；`data` 直接是设�
 ## 2. Device behavior
 
 - Keyboard 使用冻结 code 集，held 排序；重复 keydown 产生 `repeat:true` Event，不重复 State。
-- Pointer 使用规范化递增 ID、固定 button 顺序、最多 32 个 pointer 和百万分比坐标；cancel 先发布完整 State，再发布 Event。
-- Gamepad 只接受 standard mapping，最多 16 个，使用规范化递增 ID、固定 button 顺序、百万分比 axes/button 值与 `500000` crossing threshold。
+- Pointer 跟踪浏览器报告的全部有效活动指针，使用规范化递增 ID、固定按钮顺序和百万分比坐标。取消时先发布移除该指针后的完整状态，再发布取消事件。
+- Gamepad 在初始化和每次轮询时采集全部受支持的已连接手柄，每个浏览器设备索引只取一次。支持标准映射以及[已验证的特定设备布局](../../game-libs/game-common-controls/browser/gamepad-layout.ts)。使用规范化递增 ID、固定按钮顺序、百万分比轴和按键值以及 `500000` 越阈判定。
 - 同设备边缘必须 State-before-Event；Event 不合并、不重放。
 - focus/visibility/surface/device loss 发布该设备 neutral State，不影响其他设备。
 - 非 neutral State 每 1000ms 有界刷新；订阅侧 2500ms 无刷新则回退该 channel neutral State。

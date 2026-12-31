@@ -1,7 +1,7 @@
 import type { Frame, SubsystemScope } from "@loomrealm/subsystem";
 import type { JsonObject } from "@loomrealm/wire";
 
-export const DEFAULT_RPG_DIALOGUE_Z_INDEX = 2_147_483_646;
+export const DEFAULT_RPG_DIALOGUE_Z_INDEX = 0;
 
 export interface RPGDialogueOptionsV0 {
   readonly cancelable?: boolean;

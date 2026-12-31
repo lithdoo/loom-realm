@@ -102,7 +102,7 @@ context.emitCustomEvent(
 
 ## 3. 六个通道与载荷
 
-通道名和载荷形状以 Game Common Controls Input v1 为准。组件不改键名、数值范围、按钮名和数量上限。
+通道名和载荷形状以 Game Common Controls Input v1 为准。组件保持键名、数值范围和按钮名，按浏览器实际提供的有效设备生成完整快照。
 
 | options.channel | name | data |
 | --- | --- | --- |
@@ -147,7 +147,7 @@ keyup              -> held.delete -> keyboard.state -> keyboard.event
 
 ~~~text
 坐标 0 .. 1_000_000，允许画面外的 signed int32
-同时最多 32 个 pointer
+跟踪所有有效的活动指针
 pointerId 在该组件的一次本地采集生命周期内不复用已结束的 id
 buttons 去重并按枚举顺序
 down / up 的 button 非空；cancel 的 button 为空
@@ -163,8 +163,7 @@ down / up 的 button 非空；cancel 的 button 为空
 保留：
 
 ~~~text
-只采集 mapping === "standard" 的手柄
-最多 16 个
+采集所有已连接、采用标准映射或已验证设备布局的手柄
 轴 -1_000_000 .. 1_000_000
 按钮 0 .. 1_000_000
 按下阈值 500_000

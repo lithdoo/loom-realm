@@ -1,3 +1,4 @@
+import { timerClock } from "./helpers/time.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -56,15 +57,16 @@ test("public controls ABI stays beside the unchanged six raw channels", () => {
   assert.equal(typeof createFreshControlsStateTracker, "function");
 });
 
-test("controls fresh tracker falls back to the frozen empty State and close fences it", async () => {
+test("controls fresh tracker falls back to the frozen empty State and close fences it", t => {
+  const clock = timerClock(t);
   const seen = [];
   const tracker = createFreshControlsStateTracker((payload) => seen.push(payload), { staleAfterMs: 20 });
   tracker.accept({ down: ["south"] });
-  await new Promise((resolve) => setTimeout(resolve, 35));
+  clock.tick(35);
   assert.equal(seen[1], EMPTY_CONTROLS_STATE_V1);
   tracker.accept({ down: ["up"] });
   tracker.close();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  clock.tick(30);
   assert.deepEqual(seen.map((payload) => payload.down), [["south"], [], ["up"]]);
 });
 

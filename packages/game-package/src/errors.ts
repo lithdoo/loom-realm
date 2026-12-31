@@ -8,8 +8,7 @@ export type GamePackageErrorCode =
   | "INITIAL_TARGET_UNDECLARED"
   | "INITIAL_INPUT_INVALID"
   | "SHARED_STATE_INITIAL_INVALID"
-  | "SHARED_STATE_INITIAL_DUPLICATE"
-  | "SHARED_STATE_INITIAL_LIMIT_EXCEEDED";
+  | "SHARED_STATE_INITIAL_DUPLICATE";
 
 export class GamePackageError extends Error {
   readonly code: GamePackageErrorCode;

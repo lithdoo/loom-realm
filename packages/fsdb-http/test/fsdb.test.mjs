@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, get as httpGet, request as nodeRequest } from "node:http";
+import { connect } from "node:net";
+import { setImmediate } from "node:timers/promises";
 import { FsdbResolutionError, listFsdbPaths } from "@loomrealm/fsdb";
 import { createFsdbHttpHandler, openFsdb, serveFsdb } from "../dist/index.js";
 import { fixture, rawRequest, request } from "./helpers.mjs";
@@ -266,13 +268,20 @@ conformance(["API-004", "LIFE-004", "BOUNDARY-002"], "handler borrows db and new
   const secondServer = createServer(createFsdbHttpHandler(db));
   await new Promise((resolve) => secondServer.listen(0, "127.0.0.1", resolve));
   const { port } = secondServer.address();
-  assert.equal((await request(`http://127.0.0.1:${port}`, "/fsdb/v1/struct/角色/新增")).status, 404);
+  // These one-shot borrowed servers are closed immediately after the read.
+  // Drain each response and avoid waiting for an idle connection to expire.
+  const singleRead = { headers: { Connection: "close" } };
+  const before = await request(`http://127.0.0.1:${port}`, "/fsdb/v1/struct/角色/新增", singleRead);
+  assert.equal(before.status, 404);
+  assert.equal(await before.text(), "");
   await new Promise((resolve) => secondServer.close(resolve)); await db.close();
   const reopened = await openFsdb({ root: f.parent, path: "游戏数据" });
   const third = createServer(createFsdbHttpHandler(reopened));
   await new Promise((resolve) => third.listen(0, "127.0.0.1", resolve));
   const address = third.address();
-  assert.equal((await request(`http://127.0.0.1:${address.port}`, "/fsdb/v1/struct/角色/新增")).status, 200);
+  const after = await request(`http://127.0.0.1:${address.port}`, "/fsdb/v1/struct/角色/新增", singleRead);
+  assert.equal(after.status, 200);
+  assert.deepEqual(await after.json(), {});
   await new Promise((resolve) => third.close(resolve)); await reopened.close();
 });
 
@@ -306,7 +315,7 @@ conformance(["LIFE-005", "LIFE-006", "LIFE-007", "LIFE-009"], "close drains admi
   const resume = await firstChunk;
   let closed = false;
   const closing = db.close().then(() => { closed = true; });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await setImmediate();
   assert.equal(db.state, "closed"); assert.equal(closed, false);
   resume(); await finishResponse; await closing;
   await db.close();
@@ -388,6 +397,18 @@ conformance(["LIFE-008"], "attributes source failure to drift and marks the shar
   assert.equal(db.state, "stale");
 });
 
+nodeTest("service shutdown ignores half-written headers without an admitted read", { timeout: 5000 }, async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const service = await serveFsdb({ root: f.parent });
+  const received = new Promise((resolve) => service.server.once("connection", (socket) => socket.once("data", resolve)));
+  const socket = connect(service.address.port, "127.0.0.1");
+  t.after(() => { socket.destroy(); return service.close(); });
+  socket.write("GET / HTTP/1.1\r\nHost: localhost\r\n");
+  await received;
+  await service.close();
+  assert.equal(service.server.listening, false);
+});
+
 conformance(["API-007", "API-008", "LIFE-006"], "service.close waits for an already-started external server.close", async (t) => {
   const f = await fixture(); t.after(() => f.cleanup());
   await writeFile(join(f.resource, "close-race.bin"), Buffer.alloc(4 * 1024 * 1024, 0x61));
@@ -404,7 +425,7 @@ conformance(["API-007", "API-008", "LIFE-006"], "service.close waits for an alre
   service.server.close();
   let closed = false;
   const closing = service.close().then(() => { closed = true; });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await setImmediate();
   assert.equal(closed, false);
   resume(); await finishResponse; await closing;
 });

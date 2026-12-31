@@ -12,7 +12,9 @@
 
 核心原则：
 
-> **Wire 只拥有“一个值/文本/JSON-RPC envelope 在表示层上是否成立”的事实。它不建立 carrier、不拥有 Runtime/Frame/Data authority、不解释 method/error 的 LoomRealm 业务语义，也不把某个 Profile 的 hard limit 或 request-id policy 偷进 common primitive。**
+> **Wire 负责 JSON 表达、文本、JSON-RPC 信封和已连接通道的有序分片。通道由调用方提供。Wire 无平台依赖，不解释业务方法和领域错误。**
+
+分片适配器由 Session Events、Shared State、Runtime Control 和 Renderer Control 共用。每个方向仅传输一条逻辑消息的连续片段，中间片段收到确认后再推进。物理确认不代表业务接受。文本通道交付完整字符串。JSON 通道直接从不可变快照生成分片，在接收端逐片解析并在最后一片通过验证后交付。空闲接收队列可以容纳一个超过积压窗口的合法消息。
 
 ---
 
@@ -112,7 +114,7 @@ no dependency on @loomrealm/foundation
 no filesystem / Fetch / network
 no timers / randomness
 no module loading
-no carrier access
+no platform carrier creation
 no platform detection
 no mutation of validated input
 no normalization / sanitization / cloning / freezing
@@ -204,6 +206,21 @@ export function stringifyJson(
 ): string;
 export function utf8ByteLength(text: string): number;
 export function jsonDepth(value: JsonValue): number;
+export function jsonByteLength(value: JsonValue): number;
+export class JsonStreamReader {
+  constructor(visitString?: (value: string) => void);
+  push(chunk: string): void;
+  finish(): JsonValue;
+}
+
+interface Carrier<T, C> {
+  send(message: T): Promise<void>;
+  messages(): AsyncIterable<T>;
+  readonly closed: Promise<C>;
+  close(): Promise<void>;
+}
+export function createFramedCarrier<C>(raw: Carrier<string, C>): Carrier<string, C>;
+export function createFramedJsonChannel<C>(raw: Carrier<string, C>): Carrier<JsonValue, C>;
 
 export type JsonRpcId = string | number | null;
 export type JsonRpcParams = JsonObject | JsonArray;
@@ -746,13 +763,7 @@ null                    → 0
 
 `jsonDepth` 不拥有最大允许值。
 
-当前 Runtime Control Profile 可以执行：
-
-```text
-jsonDepth(value) <= 64
-```
-
-但 `64` 不进入 Wire common contract。
+业务数据的深度和大小由产品决定。
 
 Validation/depth implementation MUST对深输入 fail deterministically；不得把 JavaScript call-stack overflow 当作定义好的 validation outcome。实现 SHOULD使用显式 work stack / equivalent non-recursive traversal，而不是依赖 unbounded recursive descent。
 
@@ -1004,7 +1015,7 @@ Array 输入：
 当前 LoomRealm message-oriented Profiles进一步冻结：
 
 ```text
-one carrier unit
+one logical application unit
 = one UTF-8 JSON text string
 = exactly one JSON-RPC message object
 Batch forbidden
@@ -1078,21 +1089,7 @@ MAX_JSON_DEPTH
 MAX_REQUEST_ID
 ```
 
-原因：这些数值属于具体 Profile/协议或 domain contract。
-
-以 Runtime Control 为例：
-
-```text
-Profile:
-    max application message <= 1 MiB
-    max JSON nesting depth <= 64
-    positive request id <= 2^53-1
-
-Wire:
-    utf8ByteLength(raw)
-    jsonDepth(value)
-    assertSafeInteger(value)
-```
+Runtime Control 要求正安全整数 Request ID。Wire 提供通用数值校验，产品决定数据规模。
 
 这保证：
 
@@ -1140,9 +1137,8 @@ module/platform field rejection
 需要：
 
 ```text
-utf8ByteLength
+createFramedCarrier
 parseJsonText
-jsonDepth
 decodeJsonRpcMessage
 assertExactKeys
 primitive assertions
@@ -1188,14 +1184,10 @@ single-message envelope/representation primitive when protocol requires
 ```text
 @loomrealm/foundation MessageCarrier
         ↓ messages(): string
-raw application unit
-        ↓
-Runtime Control Profile byte-limit gate
-        ↓ uses utf8ByteLength(raw)
+Wire createFramedCarrier
+        ↓ ordered logical JSON
 parseJsonText(raw)
         ↓
-Runtime Control Profile depth-limit gate
-        ↓ uses jsonDepth(value)
 decodeJsonRpcMessage(value)
         ↓
 connection-wide RuntimeControlDispatcher
@@ -1215,7 +1207,7 @@ Wire
     representation / syntax / generic envelope
 
 Application Profile
-    unit mapping / byte-depth hard policy / Batch policy
+    unit mapping / Batch policy
 
 Protocol capability
     method schema / ids / direction / state / failure
@@ -1224,7 +1216,7 @@ Protocol capability
 禁止反向泄漏：
 
 ```text
-Wire must not read MessageCarrier
+Wire must not create platform transports
 Foundation must not parse JSON
 Wire must not know frame.initialize
 Runtime Control must not redefine generic JsonValue inconsistently
@@ -1580,7 +1572,7 @@ method registry
 request-id allocator
 pending request correlation
 timeout/retry/replay
-MessageCarrier integration
+platform transport ownership
 WebSocket / MessagePort adapter
 protocol negotiation
 LoomRealm domain types/errors

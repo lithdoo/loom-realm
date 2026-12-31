@@ -1,228 +1,105 @@
-import { readdir } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import path from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { availableParallelism } from "node:os";
+import { join } from "node:path";
+import { corepackCli, discoverWorkspaces, repoRoot, run } from "../release/workspace-packages.mjs";
+import { changedScopes, testPlan } from "./test-plan.mjs";
 
-const root = new URL("../../", import.meta.url);
+const node = (...args) => run(process.execPath, args);
+function npm(...args) {
+  if (process.platform !== "win32") return run("npm", args);
+  if (!corepackCli) throw Error("Cannot locate the pinned Corepack CLI");
+  return node(corepackCli, "npm", ...args);
+}
 
-function spawn(command, args, options = {}) {
-  const printable = [command, ...args].join(" ");
-  console.log(`\n> ${printable}`);
-  return spawnSync(command, args, {
-    cwd: new URL(".", root),
-    stdio: "inherit",
-    shell: false,
-    env: process.env,
-    ...options,
+function localPaths() {
+  const git = (...args) => execFileSync("git", ["-c", "core.safecrlf=false", ...args], { cwd: repoRoot, encoding: "utf8" }).split("\0").filter(Boolean);
+  // Include both sides of moves, as well as staged, unstaged and new files.
+  return [...git("diff", "--name-only", "--no-renames", "-z", "HEAD"),
+    ...git("ls-files", "--others", "--exclude-standard", "-z")];
+}
+
+async function stage(name, task) {
+  const start = performance.now();
+  try { return await task(); }
+  finally { console.log("[timing] %s %ds", name, ((performance.now() - start) / 1000).toFixed(3)); }
+}
+
+const started = performance.now();
+const args = process.argv.slice(2);
+const requested = args.filter(a => a !== "--plan");
+const quick = requested.includes("changed");
+const scopes = quick ? changedScopes(localPaths()) : requested;
+if (quick && requested.length !== 1) throw Error("Use test:scope to specify explicit test suites");
+const plan = await testPlan(scopes, { quick });
+if (args.includes("--plan")) {
+  await new Promise(resolve => process.stdout.write(JSON.stringify({ scopes, ...plan }, null, 2) + "\n", resolve));
+  process.exit(0);
+}
+console.log("Scopes:", scopes.join(", "), "test files:", plan.tests.length + plan.e2e.length + plan.stressTests.length + plan.stressE2e.length);
+
+if (plan.release) {
+  // Pack verification requires a clean build. Reuse it for every dependent
+  // scope in this invocation, including tests for the private hosts.
+  await stage("clean release build", () => npm("run", "release:build"));
+  const published = new Set((await discoverWorkspaces()).filter(w => !w.manifest.private).map(w => w.relativeDirectory));
+  plan.builds = plan.builds.filter(d => !published.has(d));
+}
+if (plan.builds.length) {
+  // Release the compiler process and its source graphs before starting browsers.
+  await stage("build", () => node("scripts/ci/build-projects.mjs",
+    ...(plan.qualification ? ["--qualification"] : []), ...plan.builds));
+}
+if (plan.minimal) await stage("minimal consumer", () => node("examples/minimal-consumer/index.mjs"));
+
+function launch(args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd: repoRoot, stdio: "inherit", shell: false });
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(Error(args[0] + " exited with " + (signal ?? code)));
+    });
   });
 }
 
-function run(command, args, options = {}) {
-  const result = spawn(command, args, options);
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
-
-const bundledCorepackCli = [
-  path.join(path.dirname(process.execPath), "node_modules", "corepack", "dist", "corepack.js"),
-  path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules", "corepack", "dist", "corepack.js"),
-].find(existsSync);
-
-// Windows cannot execute npm.cmd without a shell, while shell execution loses
-// argv boundaries and breaks an absolute Node path containing spaces. Invoke
-// Corepack's JavaScript entry point directly so packageManager stays pinned.
-const npm = (...args) => {
-  if (process.platform === "win32") {
-    if (!bundledCorepackCli) throw new Error("cannot locate the Corepack CLI beside the active Node.js installation");
-    return run(process.execPath, [bundledCorepackCli, "npm", ...args]);
+async function runTests(tests, e2e, filter) {
+  const marker = "\\[stability\\] ";
+  const pattern = filter === "quick" ? "^(?!" + marker + ")" : "^" + marker;
+  const selection = filter === "all" ? [] : ["--test-name-pattern=" + pattern];
+  // Controls, dialogue and form contracts launch Chromium too. Schedule them
+  // in the same two browser slots as the PWA suite, even on many-core hosts.
+  const browsers = [], ordinary = [];
+  for (const file of tests) {
+    const usesBrowser = /(?:^|[/-])browser\.test\./.test(file) || /^test\/(rpg-dialogue|schema-form)-v1\//.test(file);
+    (usesBrowser ? browsers : ordinary).push(file);
   }
-  return run("npm", args);
-};
-const node = (...args) => run(process.execPath, args);
-
-async function collectTestFiles(relativeDir) {
-  const entries = await readdir(new URL(`${relativeDir}/`, root), { withFileTypes: true });
-  const files = [];
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    const child = `${relativeDir}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...await collectTestFiles(child));
-    else if (entry.isFile() && /\.test\.mjs$/.test(entry.name)) files.push(child);
-  }
-  return files;
-}
-
-async function runTestTrees(...relativeDirs) {
-  for (const relativeDir of relativeDirs) {
-    const files = await collectTestFiles(relativeDir);
-    if (files.length === 0) throw new Error(`no test files found under: ${relativeDir}`);
-    node("--test", ...files);
+  const cores = availableParallelism();
+  const overlap = cores >= 4 && ordinary.length && (browsers.length || e2e.length);
+  const runFiles = (name, files, workers) => files.length && stage(name + " " + filter, () => launch([
+    "--test", "--test-concurrency=" + Math.min(workers, cores), ...selection, ...files,
+  ]));
+  const runNode = () => runFiles("node", ordinary, overlap ? 2 : 4);
+  const runBrowsers = async () => {
+    await runFiles("controls and presentation", browsers, 2);
+    if (e2e.length) await stage("PWA " + filter, () => launch([
+      "apps/pwa/scripts/run-e2e.mjs", "suite", ...selection, ...e2e.map(file => join(repoRoot, file)),
+    ]));
+  };
+  if (!overlap) {
+    await runNode();
+    await runBrowsers();
+  } else {
+    const results = await Promise.allSettled([runNode(), runBrowsers()]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   }
 }
-
-const REGRESSION_TEST_DIRS = [
-  "packages/fsdb/test",
-  "packages/foundation/test",
-  "packages/wire/test",
-  "packages/shared-state/test",
-  "packages/session-events/test",
-  "packages/game-package/test",
-  "packages/game-launcher-pwa/test",
-  "packages/platform-ports/test",
-  "packages/runtime-control/test",
-  "packages/renderer-control/test",
-  "packages/data/test",
-  "packages/subsystem/test",
-  "packages/renderer/test",
-  "packages/main/test",
-  "packages/game-launcher-hostra/test",
-  "packages/fsdb-http/test",
-  "apps/desktop/test",
-];
-
-function buildRegressionStack() {
-  // npm run build --workspaces is not dependency-topological. Build the known
-  // authority/product stack in its explicit dependency order before tests.
-  npm("run", "build:shared-state-stack");
-  npm("run", "build", "-w", "@loomrealm/fsdb-http");
-}
-
-function runDesktopTests() {
-  node(
-    "--test",
-    "apps/desktop/test/renderer-viewport-source.test.mjs",
-    "apps/desktop/test/product-viewport-composition.test.mjs",
-    "apps/desktop/test/loopback-renderer-control.test.mjs",
-    "apps/desktop/test/product-lifecycle.test.mjs",
-    "test/m15-boundary.test.mjs",
-  );
-}
-
-function runMinimalConsumer() {
-  npm("test", "-w", "@loomrealm-example/minimal-consumer");
-}
-
-const capabilities = {
-  async core() {
-    buildRegressionStack();
-    node("--test", "test/repository-governance.test.mjs");
-    runMinimalConsumer();
-    await runTestTrees(...REGRESSION_TEST_DIRS);
-    npm("run", "build", "-w", "@loomrealm-game/common-controls");
-    node("--test", "test/game-common-controls-input-v1/qualification.test.mjs");
-    node("--test", "test/render-update-v1/qualification.test.mjs");
-    node("--test", "test/m11-boundary.test.mjs");
-  },
-
-  async compat() {
-    buildRegressionStack();
-    runMinimalConsumer();
-    await runTestTrees(...REGRESSION_TEST_DIRS);
-  },
-
-  content() {
-    npm("run", "test:fixtures");
-    node("--test", "test/m12-boundary.test.mjs");
-    npm("pack", "-w", "@loomrealm/fsdb", "-w", "@loomrealm/fsdb-http", "--dry-run");
-  },
-
-  presentation() {
-    npm("run", "build:desktop-stack");
-    node(
-      "--test",
-      "packages/renderer/test/web-presentation-config.test.mjs",
-      "packages/renderer/test/web-projector-events.test.mjs",
-      "packages/renderer/test/presentation-event.test.mjs",
-      "packages/renderer/test/presentation-seam.test.mjs",
-      "test/web-presentation-v2/qualification.test.mjs",
-    );
-    node("--test", "test/m13-boundary.test.mjs");
-    npm("pack", "-w", "@loomrealm/renderer", "--dry-run");
-  },
-
-  async "schema-form"() {
-    npm("run", "test:schema-form:qualification");
-    await runTestTrees("game-libs/schema-form/test");
-    npm("pack", "-w", "@loomrealm-game/schema-form", "--dry-run");
-  },
-
-  async pwa() {
-    npm("run", "build:qualification", "-w", "@loomrealm/pwa");
-    await runTestTrees("packages/game-launcher-pwa/test");
-    npm("run", "test:unit", "-w", "@loomrealm/pwa");
-    node("apps/pwa/scripts/run-e2e.mjs", "all");
-  },
-
-  "session-events"() {
-    npm("run", "test:session-events:qualification");
-  },
-
-  "session-events-after-pwa"() {
-    // The Browser CI job runs this only after the PWA capability. That prior
-    // step already built the qualification bundle and ran the same m17 E2E
-    // suite, while Linux core regression covers the package integration tests.
-    node("--test", "test/session-events-v1/qualification.test.mjs");
-  },
-
-  async "rpg-dialogue"() {
-    npm("run", "build:rpg-dialogue");
-    await runTestTrees("game-libs/rpg-dialogue/test");
-    npm("run", "test:rpg-dialogue-v1:qualification:run");
-    npm("pack", "-w", "@loomrealm-game/rpg-dialogue", "--dry-run");
-  },
-
-  desktop() {
-    npm("run", "build:desktop-stack");
-    runDesktopTests();
-  },
-
-  "desktop-full"() {
-    npm("run", "build:desktop-stack");
-    runDesktopTests();
-  },
-
-  "state-windows"() {
-    npm("run", "test:shared-state");
-    npm("run", "test:shared-state:qualification:run");
-    npm("test", "-w", "@loomrealm/desktop");
-    npm("pack", "-w", "@loomrealm/shared-state", "-w", "@loomrealm/game-launcher-pwa", "--dry-run");
-  },
-
-  "hostra-conformance"() {
-    npm("run", "test:game-launcher-hostra");
-    npm("pack", "-w", "@loomrealm/game-launcher-hostra", "--dry-run");
-    node("scripts/qualify-hostra-packed.mjs");
-  },
-
-  async pack() {
-    npm("run", "release:check");
-  },
-
-  async "full-linux"() {
-    await capabilities.core();
-    await capabilities.content();
-    await capabilities.presentation();
-    await capabilities["schema-form"]();
-    await capabilities.pwa();
-    await capabilities["rpg-dialogue"]();
-    await capabilities.pack();
-  },
-
-  "full-windows"() {
-    capabilities["state-windows"]();
-    capabilities["hostra-conformance"]();
-  },
-};
-
-const requested = process.argv.slice(2);
-if (requested.length === 0) {
-  console.error(`usage: run-capability.mjs <${Object.keys(capabilities).join("|")}> [...]`);
-  process.exit(2);
-}
-
-for (const name of requested) {
-  const capability = capabilities[name];
-  if (!capability) {
-    console.error(`unknown capability: ${name}`);
-    process.exit(2);
-  }
-  await capability();
-}
+await runTests(plan.tests, plan.e2e, plan.filter);
+await runTests(plan.stressTests, plan.stressE2e, "stability");
+if (plan.packedHostra) await stage("packed Hostra", () => node("scripts/qualify-hostra-packed.mjs"));
+if (plan.packs.length) await stage("pack", () => npm("pack", "--dry-run", ...plan.packs.flatMap(name => ["-w", name])));
+if (plan.release) await stage("release verification", () => npm("run", "release:verify"));
+if (plan.docs) await stage("documentation", () => {
+  node("scripts/run-python.mjs", "scripts/check-doc-links.py");
+  node("scripts/run-python.mjs", "scripts/check-doc-commands.py");
+});
+console.log("[timing] total %ds", ((performance.now() - started) / 1000).toFixed(3));

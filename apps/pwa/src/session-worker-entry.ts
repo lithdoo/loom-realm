@@ -4,9 +4,10 @@ import { preparePwaGame } from "@loomrealm/game-launcher-pwa";
 import { runMain } from "@loomrealm/main";
 import { createSharedStateAuthority } from "@loomrealm/shared-state";
 import { createHostLifecyclePublisher, createSessionEventFatalLatch, createSessionEventHub } from "@loomrealm/session-events";
+import { blobDigest } from "./blob-digest.js";
 import { moduleDirectoryPath, pwaPath } from "./base-path.js";
 import { parsePwaRuntimeInfoV1, parsePwaSessionBootstrapV1, sameServiceWorkerGeneration } from "./bootstrap-protocol.js";
-import { getInstallationMetadata, getInstallationLaunch, readInstallationObject } from "./installation-store.js";
+import { getInstallationMetadata, getInstallationLaunch, readInstallationBlob } from "./installation-store.js";
 import { PwaPlatform } from "./pwa-platform.js";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -23,12 +24,9 @@ session.addEventListener("message", (event: MessageEvent<unknown>) => {
 }, { once: true });
 
 async function verifiedText(rootId: string, reference: import("./installation-store.js").StoredObjectRef): Promise<string> {
-  const bytes = await readInstallationObject(rootId, reference);
-  if (bytes.byteLength !== reference.size) throw new Error("Installation object size mismatch");
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
-  const version = `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
-  if (version !== reference.contentVersion) throw new Error("Installation object integrity mismatch");
-  return decoder.decode(bytes);
+  const bytes = await readInstallationBlob(rootId, reference);
+  if (bytes.size !== reference.size || "sha256:" + await blobDigest(bytes) !== reference.contentVersion) throw new Error("Installation object integrity mismatch");
+  return decoder.decode(await bytes.arrayBuffer());
 }
 
 async function start(raw: unknown): Promise<void> {
@@ -46,8 +44,8 @@ async function start(raw: unknown): Promise<void> {
     async openPublishedInstallation(installationId) {
       const { installation, launch } = await getInstallationLaunch(installationId);
       if (installation?.state !== "complete" || !launch) throw new Error("INSTALLATION_NOT_COMPLETE");
-      if (installation.sourceV2 && (installation.sourceV2.scope !== pwaPath("/") ||
-          installation.sourceV2.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
+      if (installation.source && (installation.source.scope !== pwaPath("/") ||
+          installation.source.generation !== runtimeInfo.generation)) throw Error("INSTALLATION_SOURCE_MISMATCH");
       const [gameEntryText, launchManifestText] = await Promise.all([
         verifiedText(installation.rootId, launch.gameEntry),
         verifiedText(installation.rootId, launch.launchManifest),

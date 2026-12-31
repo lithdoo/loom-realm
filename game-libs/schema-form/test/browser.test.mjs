@@ -197,7 +197,7 @@ test("browser snapshots preserve prototype-like field keys as own properties", a
   assert.equal(result.prototypeUnchanged, true);
 });
 
-test("modal cancel semantics, propagation blocking and local size limit are exact", async (t) => {
+test("modal cancel semantics, propagation blocking and large change events", async (t) => {
   const page = await pageWithBundle(t);
   const result = await page.evaluate(async () => {
     const events = [];
@@ -256,9 +256,9 @@ test("modal cancel semantics, propagation blocking and local size limit are exac
   assert.equal(result.deniedPrevented, true);
   assert.equal(result.allowedPrevented, true);
   assert.equal(result.deniedEvents, 0);
-  assert.deepEqual(result.names, ["cancel", "change"]);
-  assert.equal(result.oversizeCount, 1);
-  assert.equal(result.showedSizeError, "Form data is too large");
+  assert.deepEqual(result.names, ["cancel", "change", "change"]);
+  assert.equal(result.oversizeCount, 2);
+  assert.equal(result.showedSizeError, undefined);
   assert.equal(result.sizeErrorCleared, true);
   assert.deepEqual(result.windowEvents, {
     keydown: 0,
@@ -486,6 +486,45 @@ test("real wheel scrolling is owned only by the long-form body and survives refr
   assert.equal(wheelAfter.pageScrollTop, wheelBefore.pageScrollTop);
   assert.equal(wheelAfter.headerTop, wheelBefore.headerTop);
   assert.equal(wheelAfter.footerTop, wheelBefore.footerTop);
+});
+
+test("overlapping forms preserve focus in either close order and ignore nested hide requests", async (t) => {
+  const page = await pageWithBundle(t);
+  const results = await page.evaluate(async () => {
+    const paint = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const events = [];
+    const mount = async (id) => {
+      const root = document.createElement("lr-schema-form");
+      root.id = id;
+      root.receiveRenderContext({ resources: {}, emitCustomEvent(name) { events.push([id, name]); } });
+      root.receiveRenderData({ fieldCount: 0, restorePending: false, cancelable: true });
+      document.body.append(root);
+      await root.updateComplete;
+      await root.shadowRoot.querySelector("wa-dialog").updateComplete;
+      await paint();
+      return root;
+    };
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    const focus = [];
+    for (const lowerFirst of [false, true]) {
+      outside.focus();
+      const a = await mount("A");
+      const b = await mount("B");
+      focus.push(document.activeElement?.id);
+      b.shadowRoot.querySelector(".shell").dispatchEvent(new CustomEvent("wa-hide", {
+        bubbles: true, composed: true, cancelable: true,
+      }));
+      (lowerFirst ? a : b).remove();
+      await paint();
+      focus.push(document.activeElement?.id);
+      (lowerFirst ? b : a).remove();
+      await paint();
+      focus.push(document.activeElement === outside);
+    }
+    return { focus, events };
+  });
+  assert.deepEqual(results, { focus: ["B", "A", true, "B", "B", true], events: [] });
 });
 
 test("focus returns after cancel and submit, and removed targets are ignored", async (t) => {
@@ -724,7 +763,7 @@ test("Session-gated restore honors precedence, invalid storage and renderer rebu
   assert.equal(result.rebuiltValue, "runtime-current");
 });
 
-test("oversize restore falls back atomically and always releases its local barrier", async (t) => {
+test("large valid drafts restore and release the local barrier", async (t) => {
   const page = await pageWithStorageBundle(t);
   const result = await page.evaluate(async () => {
     localStorage.clear();
@@ -743,15 +782,14 @@ test("oversize restore falls back atomically and always releases its local barri
     };
     return { fallback: await run("baseline"), bothOversize: await run("b".repeat(140_000)) };
   });
-  assert.deepEqual(result.fallback.events, [{ name: "restore", data: { values: { text: "baseline" } } }]);
-  assert.equal(result.fallback.value, "baseline");
-  assert.equal(result.fallback.disabled, false);
-  assert.deepEqual(result.bothOversize.events, []);
-  assert.equal(result.bothOversize.value.length, 140_000);
-  assert.equal(result.bothOversize.disabled, false);
+  for (const restored of Object.values(result)) {
+    assert.deepEqual(restored.events, [{ name: "restore", data: { values: { text: "x".repeat(140_000) } } }]);
+    assert.equal(restored.value.length, 140_000);
+    assert.equal(restored.disabled, false);
+  }
 });
 
-test("submit saves every local draft best-effort before emitting and oversize writes nothing", async (t) => {
+test("submit saves every local draft best-effort before emitting including large drafts", async (t) => {
   const page = await pageWithStorageBundle(t);
   const result = await page.evaluate(async () => {
     localStorage.clear();
@@ -804,9 +842,9 @@ test("submit saves every local draft best-effort before emitting and oversize wr
   assert.equal(result.storageSeenAtSubmit, JSON.stringify("saved"));
   assert.equal(result.failedMissing, true);
   assert.equal(result.unsetStored, "null");
-  assert.deepEqual(result.oversizeEvents, []);
-  assert.equal(result.oversizeStored, null);
-  assert.equal(result.oversizeError, "Form data is too large");
+  assert.deepEqual(result.oversizeEvents, [{ name: "submit", data: { values: { huge: "x".repeat(140_000) } } }]);
+  assert.equal(JSON.parse(result.oversizeStored).length, 140_000);
+  assert.equal(result.oversizeError, undefined);
 });
 
 test("Browser RenderData validation keeps the extended ABI exact and closed", async (t) => {
@@ -818,7 +856,7 @@ test("Browser RenderData validation keeps the extended ABI exact and closed", as
     for (const data of [
       { cancelable: false, restorePending: false },
       { cancelable: false, fieldCount: 0, restorePending: false, extra: true },
-      { cancelable: false, fieldCount: 129, restorePending: false },
+      { cancelable: false, fieldCount: -1, restorePending: false },
     ]) {
       try { root.receiveRenderData(data); failures.push(false); } catch (error) { failures.push(error instanceof TypeError); }
     }

@@ -1,12 +1,12 @@
-# 长按 Select 打开的控制设置面板
+# 可选的控制设置面板
 
-> 已实现 · 2026-12-14
->
-> 适用组件为 `@loomrealm-game/common-controls` 的 `<game-controls-input>`。本版用一个全屏开关替换了旧面板的“进入全屏”和“退出全屏”两个按钮，增加了两组按键互换设置。
+产品先加载 `browser/device-input.browser.js`。如需配套中文面板，再在挂载输入组件前加载 `browser/controls-settings.browser.js`。省略此脚本时，输入组件不创建面板、快捷键或全屏监听器。
+
+产品可以直接对组件派发 `new Event("game-controls:open-settings")`。只有显式传入正数 `settings-select-hold-ms` 才启用长按。存储独立启用，未声明 `preferences-key` 时只保留内存状态。
 
 ## 1. 玩家会看到什么
 
-长按 Select（键盘 Tab）800 ms 打开“控制设置”。保留原来的模态遮罩，把两个全屏按钮合成一个滑块开关，下面依次增加肩键与扳机互换、面键互换。每次切换立即生效，无需再点保存。关闭面板保留设置，不改变全屏状态。
+以下示例声明了 `settings-select-hold-ms="800"` 和产品自己的 `preferences-key`。长按 Select（键盘 Tab）800 ms 打开“控制设置”。保留原来的模态遮罩，把两个全屏按钮合成一个滑块开关，下面依次增加肩键与扳机互换、面键互换。每次切换立即生效，无需再点保存。关闭面板保留设置，不改变全屏状态。
 
 下图示例中，页面处于窗口模式，肩键与扳机已互换，面键仍用默认布局。
 
@@ -136,7 +136,7 @@ N、S、E、W 是右侧四个面键的物理位置。**十字键的 `up / down /
 
 ## 5. 按键配置的保存与恢复
 
-用组件所属窗口的 `localStorage` 保存一条带版本的记录。键名为 `loomrealm:game-controls:button-swaps:v1`，版本放在键名内。值只包含两个布尔字段。
+设置非空 `preferences-key` 后，组件使用所属窗口的 `localStorage`。键名由产品给出，可按应用、玩家和配置版本区分。值只包含两个布尔字段。
 
 ~~~json
 {
@@ -156,7 +156,7 @@ N、S、E、W 是右侧四个面键的物理位置。**十字键的 `up / down /
 | 访问存储、读取或写入抛错 | 捕获异常，保持当前运行可用。首次读失败使用默认值，写失败不回滚当前映射。显示“按键设置仅本次生效，未能保存到浏览器”。下次调整重试写入完整配置，成功后移除提示 |
 | 刷新页面或真正卸载后重新挂载 | 从存储重新读入最后一次成功保存的记录。清除站点数据后恢复默认 |
 
-保存范围按浏览器实际分配的同源存储区划分。同一存储区内的多个游戏共享设置，本版不按游戏、账号或手柄拆分。不同来源、浏览器配置档或独立宿主之间不保证共享。多个已打开的页面各自使用启动时的配置，本版不监听跨标签页 `storage` 事件，以最后一次成功写入的完整记录为准。
+保存范围按浏览器实际分配的同源存储区划分。同一存储区仅在产品指定相同键名时共享偏好。不同来源、浏览器配置档或独立宿主之间不保证共享。多个已打开的页面各自使用启动时的配置，本版不监听跨标签页 `storage` 事件，以最后一次成功写入的完整记录为准。
 
 存储提示与全屏错误使用独立区域。写入失败不能导致全屏开关失效，全屏切换也不能覆盖“未保存”的提示。读取、解析和写入都需保护，包括访问 `window.localStorage` 属性本身。
 
@@ -164,16 +164,17 @@ N、S、E、W 是右侧四个面键的物理位置。**十字键的 `up / down /
 
 | 位置 | 职责 |
 | --- | --- |
-| [browser/device-input.browser.ts](./browser/device-input.browser.ts) | 启动时加载配置，持有原始状态快照，统一处理输入发布与设置更新。保留 Select 长按计时和刷新逻辑 |
+| [browser/device-input.browser.ts](./browser/device-input.browser.ts) | 输入采集与发布、状态刷新、按键映射和可选偏好键 |
 | [browser/controls-settings.ts](./browser/controls-settings.ts) | 三个开关、全屏状态、模态对话框的焦点、层级及监听器清理 |
 | [src/controls-remap.ts](./src/controls-remap.ts) | 仅含内部纯函数，负责四对换键、完整状态与事件排序。便于独立测试，不加入包根导出 |
-| [browser/controls-preferences.ts](./browser/controls-preferences.ts) | 存储键、默认值、字段校验、读写失败处理。只在组件取得活动资格后访问浏览器存储 |
+| [browser/controls-settings.browser.ts](./browser/controls-settings.browser.ts) | 可选设置入口、长按、面板生命周期和开关同步 |
+| [browser/controls-preferences.ts](./browser/controls-preferences.ts) | 默认值、字段校验、读写失败处理。只在组件取得活动资格后访问浏览器存储 |
 | [test/controls-browser.test.mjs](./test/controls-browser.test.mjs) | 更新依赖“进入全屏 / 退出全屏”两个按钮的断言，补充开关交互、全屏异步、持久化和带按键切换的测试 |
 | [test/controls-machine.test.mjs](./test/controls-machine.test.mjs) | 覆盖映射矩阵、规范顺序、多来源合并、重复事件及状态同步 |
 
 组件真实卸载时清除对话框、监听器、计时器、原始和已映射快照，使迟到的异步结果失效，保留存储记录。保留现有微任务检查，避免同一轮 DOM 重排导致面板消失或配置重新加载。被标为 `duplicate` 的实例不绑定 UI、不读写配置、不发布输入。
 
-本次不增加包级公开 API、组件属性、输入频道或业务命令。保持 [统一输入契约](./game-controls-input.md) 的 14 键词汇、载荷、频道和排序，保留[自定义输入](./game-controls-input-custom-source.md)的事件形状与校验。原始键盘、手柄、指针组件及 Renderer、各 Launcher 无需改动。
+可选入口和组件属性只影响浏览器侧设置。保持[统一输入契约](./game-controls-input.md)的 14 键词汇、载荷、频道和排序，保留[自定义输入](./game-controls-input-custom-source.md)的事件形状与校验。
 
 ## 7. 验收清单
 
@@ -192,4 +193,4 @@ N、S、E、W 是右侧四个面键的物理位置。**十字键的 `up / down /
 
 浏览器持久化用例在同一浏览器上下文中使用稳定 HTTP 来源，通过刷新页面验证恢复。全屏测试使用可控的 API 模拟覆盖失败和时序，在 Chromium 的 PWA 测试页中另行验证真实进入、退出、遮罩层级和换键后的业务事件。
 
-组件回归可运行 `npm test -w @loomrealm-game/common-controls`。跨包回归使用 `npm run test:game-common-controls-input:qualification`。
+输入组件及契约验证运行 `npm run test:scope -- controls`。跨包回归使用 `npm run test:regression`。

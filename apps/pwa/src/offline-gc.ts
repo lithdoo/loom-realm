@@ -14,17 +14,17 @@ async function discard(record: InstallationMetadata) {
 
 async function collectUnpublished(records: readonly InstallationMetadata[], target?: string) {
   for (const record of records) {
-    if (record.state === "complete") continue;
-    if (record.state === "staging" && record.resume) {
-      const superseded = target && record.resume.scope === scope && record.resume.bundleId !== target;
-      if (!superseded && Date.now() - record.createdAt < 7 * 86400000) continue;
-    }
+    if (record.owner !== scope || record.state === "complete") continue;
+    // Only an accepted sealed release can supersede a different candidate.
+    // Plain launches have no release fence. Age or a different tab cannot abandon a transfer.
+    if (record.state === "staging" && record.resume && (!target || record.resume.scope !== scope || record.resume.bundleId === target)) continue;
     await discard(record);
   }
 }
 
 export async function collectInstallationGarbage(target?: string, checkCurrent?: () => Promise<void>) {
-  await navigator.locks.request(maintenance, async () => {
+  await navigator.locks.request(maintenance, { ifAvailable: true }, async lock => {
+    if (!lock) return; // A new install must not queue behind an unrelated transfer.
     // A queued older window must not evict a newer candidate's progress.
     await checkCurrent?.();
     await collectUnpublished(await listInstallations(), target);
@@ -63,7 +63,7 @@ export async function collectOfflineGarbage(sw: ServiceWorkerGlobalScope) {
       // for pack reuse while the next version is still downloading.
       const latest = !sealed && latestInstallation(records, scope, null);
       for (const record of records) {
-        const source = record.sourceV2;
+        const source = record.source;
         if (!source || source.scope !== scope || record.state !== "complete" || record === latest ||
             (!sealed && source.appId !== null) ||
             references.some(ref => ref.installation?.installationId === record.installationId ||

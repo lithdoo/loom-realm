@@ -26,7 +26,7 @@ export function createMainRuntimeControlPeer(
   if (options === null || typeof options !== "object")
     throw new TypeError("Invalid options");
   validateInfrastructure(options.carrier, options.scheduler);
-  deadline(options.frameDeadlineMs, "frameDeadlineMs", true);
+  deadline(options.frameDeadlineMs, "frameDeadlineMs");
   deadline(options.shutdownDeadlineMs, "shutdownDeadlineMs");
   functionValue(options.authenticateHello, "authenticateHello");
   const h = options.handlers;

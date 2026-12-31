@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { inputPage } from "./helpers/browser.mjs";
 
 const browserBundle = fileURLToPath(new URL("../dist/browser/device-input.browser.js", import.meta.url));
 
 test("device components register, route trusted keyboard input, and disable duplicates", async (t) => {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await inputPage(t);
   await page.setContent("<!doctype html><body></body>");
   await page.addScriptTag({ path: browserBundle });
   await page.evaluate(() => {
@@ -39,9 +37,7 @@ test("device components register, route trusted keyboard input, and disable dupl
 });
 
 test("pointer component emits State before edge Event on exact channels", async (t) => {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 200, height: 100 } });
+  const page = await inputPage(t, { viewport: { width: 200, height: 100 } });
   await page.setContent("<!doctype html><body style='margin:0;width:100vw;height:100vh'></body>");
   await page.addScriptTag({ path: browserBundle });
   await page.evaluate(() => {
@@ -62,10 +58,73 @@ test("pointer component emits State before edge Event on exact channels", async 
   assert.equal(events[down].options.broadcast, true);
 });
 
+test("pointer snapshots retain the 33rd active contact and cancel it in order", async t => {
+  const page = await inputPage(t);
+  await page.addScriptTag({ path: browserBundle });
+  const result = await page.evaluate(() => {
+    const input = document.createElement("game-pointer-input");
+    const changes = [];
+    input.receiveRenderContext({ emitCustomEvent(_, data, { channel }) { changes.push({ channel, data }); } });
+    // Feed the registered source directly. Synthetic DOM PointerEvents are
+    // untrusted, and a test machine need not expose 33 physical contacts.
+    const listeners = new Map();
+    const original = window.addEventListener;
+    window.addEventListener = function (name, listener, options) {
+      if (name.startsWith("pointer")) listeners.set(name, listener);
+      return original.call(this, name, listener, options);
+    };
+    try { document.body.append(input); }
+    finally { window.addEventListener = original; }
+    const send = (type, pointerId, isTrusted = true) => listeners.get(type)({
+      type, isTrusted, pointerId, pointerType: "touch", clientX: pointerId, clientY: 0, buttons: 1,
+    });
+    send("pointerdown", 100, false);
+    for (let id = 0; id < 33; id++) send("pointerdown", id);
+    send("pointercancel", 32);
+    return changes.slice(-4);
+  });
+  assert.deepEqual(result.map(change => change.channel), ["pointer.state", "pointer.event", "pointer.state", "pointer.event"]);
+  assert.deepEqual(result[0].data.pointers.map(p => p.pointerId), Array.from({ length: 33 }, (_, i) => i + 1));
+  assert.equal(result[1].data.pointer.pointerId, 33);
+  assert.equal(result[1].data.action, "down");
+  assert.equal(result[2].data.pointers.length, 32);
+  assert.equal(result[3].data.pointer.pointerId, 33);
+  assert.equal(result[3].data.action, "cancel");
+});
+
+test("gamepad baseline and subsequent polls retain all supported devices past 16", async t => {
+  const page = await inputPage(t);
+  await page.addScriptTag({ path: browserBundle });
+  const result = await page.evaluate(async () => {
+    const pad = index => ({ index, connected: true, mapping: "standard", axes: [], buttons: [{ value: 0 }] });
+    const pads = Array.from({ length: 17 }, (_, i) => pad(i));
+    pads.push(null, pad(0), { ...pad(99), mapping: "" });
+    Object.defineProperty(navigator, "getGamepads", { value: () => pads });
+    const input = document.createElement("game-gamepad-input");
+    const changes = [];
+    input.receiveRenderContext({ emitCustomEvent(_, data, { channel }) { changes.push({ channel, data }); } });
+    document.body.append(input);
+    const ids = () => changes.filter(change => change.channel === "gamepad.state").at(-1).data.gamepads.map(p => p.gamepadId);
+    const baseline = ids();
+    pads.push(pad(42));
+    await new Promise(requestAnimationFrame);
+    const connected = ids();
+    pads.at(-1).buttons[0].value = 1;
+    await new Promise(requestAnimationFrame);
+    const edges = changes.filter(change => change.channel === "gamepad.event");
+    pads.splice(1, 1);
+    await new Promise(requestAnimationFrame);
+    return { baseline, connected, edges, remaining: ids() };
+  });
+  const ids = Array.from({ length: 18 }, (_, i) => i + 1);
+  assert.deepEqual(result.baseline, ids.slice(0, 17));
+  assert.deepEqual(result.connected, ids);
+  assert.deepEqual(result.edges.map(edge => edge.data), [{ action: "down", gamepadId: 18, button: "south", value: 1_000_000 }]);
+  assert.deepEqual(result.remaining, ids.filter(id => id !== 2));
+});
+
 test("gamepad component preserves normalization, threshold, ordering, and exact channels", async (t) => {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await inputPage(t);
   await page.setContent("<!doctype html><body></body>");
   await page.evaluate(() => {
     const values = Array(17).fill(0);
@@ -98,9 +157,7 @@ test("gamepad component preserves normalization, threshold, ordering, and exact 
 });
 
 test("Pocket Block unmapped AYANEO pad publishes raw canonical D-pad State before Event", async (t) => {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await inputPage(t);
   await page.setContent("<!doctype html><body></body>");
   await page.evaluate(() => {
     globalThis.pocketPad = {
@@ -161,9 +218,8 @@ test("Pocket Block unmapped AYANEO pad publishes raw canonical D-pad State befor
 });
 
 test("non-neutral State refreshes and disconnect stops publication while releasing the duplicate claim", async (t) => {
-  const browser = await chromium.launch({ headless: true });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await inputPage(t);
+  await page.clock.install();
   await page.setContent("<!doctype html><body></body>");
   await page.addScriptTag({ path: browserBundle });
   await page.evaluate(() => {
@@ -173,12 +229,12 @@ test("non-neutral State refreshes and disconnect stops publication while releasi
     document.body.append(keyboard);
   });
   await page.keyboard.down("KeyW");
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   const refreshed = await page.evaluate(() => deviceEvents.filter(({ name, data }) => name === "input.state" && data.down?.includes("KeyW")).length);
   assert.ok(refreshed >= 2);
   await page.evaluate(() => document.querySelector("game-keyboard-input").remove());
   const before = await page.evaluate(() => deviceEvents.length);
-  await page.waitForTimeout(1100);
+  await page.clock.fastForward(1100);
   assert.equal(await page.evaluate(() => deviceEvents.length), before);
   assert.equal(await page.evaluate(() => {
     const replacement = document.createElement("game-keyboard-input");

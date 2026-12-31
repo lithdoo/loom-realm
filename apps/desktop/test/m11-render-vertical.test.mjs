@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { runM11RenderVertical } from "./helpers/m11-render-vertical.mjs";
 
 test("real M11 Main → Desktop → Hostra Render vertical converges and rebaselines", { timeout: 25_000 }, async () => {
-  const trace = await runM11RenderVertical();
+  const trace = await runM11RenderVertical({ largeSnapshot: true });
+  assert.ok(trace.initial.domains[0].roots[0].data.description === "地".repeat(400_000));
   assert.equal(trace.initial.domains[0].revision, 1);
   assert.equal(trace.initial.domains[0].roots[0].attrs.phase, "initial");
   assert.equal(trace.updated.domains[0].revision, 2);

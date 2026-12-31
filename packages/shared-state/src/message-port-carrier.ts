@@ -10,8 +10,10 @@ interface PortMessageEvent {
 
 export interface SharedStateMessagePort {
   postMessage(message: string): void;
+  addEventListener(type: "close", listener: () => void): void;
   addEventListener(type: "message", listener: (event: PortMessageEvent) => void): void;
   addEventListener(type: "messageerror", listener: (event: unknown) => void): void;
+  removeEventListener(type: "close", listener: () => void): void;
   removeEventListener(type: "message", listener: (event: PortMessageEvent) => void): void;
   removeEventListener(type: "messageerror", listener: (event: unknown) => void): void;
   start?(): void;
@@ -38,6 +40,7 @@ export function createSharedStateMessagePortCarrier(
   const queue: string[] = [];
   const waiters: Waiter[] = [];
   let queuedBytes = 0;
+  let sendTurn: Promise<void> | undefined;
   let terminal: CarrierClosed | null = null;
   let settleClosed!: (fact: CarrierClosed) => void;
   const closed = new Promise<CarrierClosed>((resolve) => { settleClosed = resolve; });
@@ -45,6 +48,7 @@ export function createSharedStateMessagePortCarrier(
   const finish = (fact: CarrierClosed) => {
     if (terminal !== null) return;
     terminal = Object.freeze(fact);
+    port.removeEventListener("close", onClose);
     port.removeEventListener("message", onMessage);
     port.removeEventListener("messageerror", onMessageError);
     while (waiters.length > 0) waiters.shift()!.resolve({ done: true, value: undefined });
@@ -80,21 +84,24 @@ export function createSharedStateMessagePortCarrier(
     else waiter.resolve({ done: false, value: event.data });
   };
   const onMessageError = (event: unknown) => finish({ kind: "lost", cause: event });
+  // A worker or peer can close the native port without a protocol sentinel.
+  const onClose = () => finish({ kind: "lost", cause: new Error("MessagePort peer disconnected") });
+  port.addEventListener("close", onClose);
   port.addEventListener("message", onMessage);
   port.addEventListener("messageerror", onMessageError);
   port.start?.();
 
   const carrier: MessageCarrier = Object.freeze({
     async send(message: string) {
+      if (sendTurn) await sendTurn;
       if (terminal !== null) throw new Error("Shared State MessagePort is closed");
       if (typeof message !== "string" || message === CLOSE_SENTINEL) {
         throw new TypeError("Invalid Shared State MessagePort unit");
       }
       port.postMessage(message);
-      // MessagePort has no drain callback. Yield one task before accepting the
-      // next framed unit so a compliant peer can consume without an unbounded
-      // local postMessage burst.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      // Acceptance is the successful post. Pace the next unit separately so
+      // a later close cannot retroactively turn this into a failed dispatch.
+      sendTurn = new Promise<void>((resolve) => setTimeout(resolve, 0));
     },
     messages(): AsyncIterable<string> {
       let acquired = false;

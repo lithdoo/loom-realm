@@ -126,7 +126,6 @@ export class DialogueChoiceElement extends HTMLElement {
 export class DialogueConversationElement extends HTMLElement {
   static observedAttributes = ["conversation-id", "speaker-name"];
   _data?: JsonData;
-  _events: string[] = [];
   _selectedChoiceId: string | null = null;
   _revealComplete = false;
   private context?: PresentationContext;
@@ -175,7 +174,6 @@ export class DialogueConversationElement extends HTMLElement {
 
   receiveRenderEvent(event: PresentationEvent): void {
     if (event === null || typeof event !== "object" || typeof event.name !== "string") return;
-    this._events.push(event.name);
     if (event.name === "choice-next") this.moveSelection(1);
     else if (event.name === "choice-previous") this.moveSelection(-1);
     else if (event.name === "commit") this.commit();
@@ -240,12 +238,12 @@ export class DialogueConversationElement extends HTMLElement {
 
   private startRevealTimer(): void {
     this.stopRevealTimer();
-    if (this._revealComplete || this.revealText.length === 0) return;
-    const units = Array.from(this.revealText);
+    if (!this.isConnected || this._revealComplete || this.revealText.length === 0) return;
     this.revealTimer = window.setInterval(() => {
-      this.revealIndex += 1;
-      this.textElement()?.setRevealedText(units.slice(0, this.revealIndex).join(""));
-      if (this.revealIndex >= units.length) {
+      // Advance by a complete Unicode scalar without materializing the whole text as an array.
+      this.revealIndex += (this.revealText.codePointAt(this.revealIndex) ?? 0) > 0xffff ? 2 : 1;
+      this.textElement()?.setRevealedText(this.revealText.slice(0, this.revealIndex));
+      if (this.revealIndex >= this.revealText.length) {
         this._revealComplete = true;
         this.stopRevealTimer();
       }
@@ -259,7 +257,7 @@ export class DialogueConversationElement extends HTMLElement {
 
   private revealAll(): void {
     this._revealComplete = true;
-    this.revealIndex = Array.from(this.revealText).length;
+    this.revealIndex = this.revealText.length;
     this.stopRevealTimer();
     this.textElement()?.setRevealedText(this.revealText);
   }
@@ -345,7 +343,6 @@ export class DialogueHistoryEntryElement extends HTMLElement {
 
 export class DialogueHistoryElement extends HTMLElement {
   static observedAttributes = ["visible"];
-  _events: string[] = [];
 
   constructor() {
     super();
@@ -360,7 +357,6 @@ export class DialogueHistoryElement extends HTMLElement {
 
   receiveRenderEvent(event: PresentationEvent): void {
     if (event === null || typeof event !== "object" || typeof event.name !== "string") return;
-    this._events.push(event.name);
     const panel = this.shadowRoot?.querySelector<HTMLElement>(".panel");
     if (panel === null || panel === undefined) return;
     if (event.name === "scroll-to-latest") panel.scrollTop = panel.scrollHeight;

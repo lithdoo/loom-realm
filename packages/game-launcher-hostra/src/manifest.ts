@@ -1,4 +1,4 @@
-import { parseJsonText, utf8ByteLength, type JsonValue } from "@loomrealm/wire";
+import { parseJsonText, type JsonValue } from "@loomrealm/wire";
 import { launcherError } from "./errors.js";
 
 export interface HostraSubsystemBindingV1 {
@@ -11,10 +11,10 @@ export interface HostraLaunchManifestV1 {
   readonly subsystems: readonly HostraSubsystemBindingV1[];
 }
 
-const MODULE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MODULE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function validSubsystemKey(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || utf8ByteLength(value) > 256) {
+  if (typeof value !== "string" || value.length === 0) {
     return false;
   }
   for (let index = 0; index < value.length; index += 1) {
@@ -53,7 +53,6 @@ export function validateLogicalModule(value: unknown): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
-    utf8ByteLength(value) > 512 ||
     !value.endsWith(".mjs") ||
     value.includes("\\") ||
     value.includes(":")

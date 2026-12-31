@@ -1,3 +1,5 @@
+import { blobDigest } from "./blob-digest.js";
+import { packSize } from "./offline-format.mjs";
 import { pwaPath } from "./base-path.js";
 import { canonicalDatabasePath, contentLogicalSegment } from "@loomrealm/fsdb/names";
 import type { ContentKey } from "./content-buckets.js";
@@ -118,7 +120,7 @@ const pending = new Map<string, Lookup[]>();
 const readContentObject = createContentObjectReader();
 
 async function resolveBatch(batch: Lookup[], { installation, entries }: ContentSelection): Promise<void> {
-  if (!installation || (installation.sourceV2 && installation.sourceV2.scope !== pwaPath("/"))) {
+  if (!installation || (installation.source && installation.source.scope !== pwaPath("/"))) {
     for (const item of batch) item.resolve(problem(404, "INSTALLATION_NOT_FOUND"));
     return;
   }
@@ -230,7 +232,7 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
 
   // A fresh, request-local view. Hash and serve that exact range without
   // making two extra full-size copies or reopening the file after verification.
-  let bytes: Uint8Array<ArrayBuffer>;
+  let bytes: Blob;
   try {
     bytes = await readContentObject(installation.rootId, entry);
   } catch (error) {
@@ -238,7 +240,9 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
     await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }
-  if (bytes.byteLength !== entry.size || await sha256(bytes) !== entry.contentVersion) {
+  const body = bytes.size <= packSize ? new Uint8Array(await bytes.arrayBuffer()) : bytes;
+  const actual = body instanceof Blob ? "sha256:" + await blobDigest(body, request.signal) : await sha256(body);
+  if (bytes.size !== entry.size || actual !== entry.contentVersion) {
     await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }
@@ -251,16 +255,38 @@ async function realizeContentRequestInner(request: Request, url: URL, path: read
     "Cache-Control": entry.kind === "manifest" ? "no-cache" : "public, max-age=31536000, immutable",
   });
   if (conditional === "match") return new Response(null, { status: 304, headers });
-  return new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers });
+  return new Response(request.method === "HEAD" ? null : body, { status: 200, headers });
+}
+
+const waiting = new Set<() => void>();
+async function acquire(signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (concurrentContentRequests < MAX_CONCURRENT_CONTENT_REQUESTS) {
+    concurrentContentRequests++;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const ready = () => {
+      waiting.delete(ready);
+      signal.removeEventListener("abort", abort);
+      resolve();
+    };
+    const abort = () => { waiting.delete(ready); reject(signal.reason); };
+    waiting.add(ready);
+    signal.addEventListener("abort", abort, { once: true });
+  });
 }
 
 export async function realizeContentRequest(request: Request, url: URL, path: readonly string[]): Promise<Response> {
-  if (concurrentContentRequests >= MAX_CONCURRENT_CONTENT_REQUESTS) {
-    return problem(429, "CONTENT_BUSY", "Content concurrency limit reached", { "Retry-After": "1" });
+  await acquire(request.signal);
+  try {
+    request.signal.throwIfAborted();
+    return await realizeContentRequestInner(request, url, path);
+  } finally {
+    const next = waiting.values().next().value;
+    if (next) next();
+    else concurrentContentRequests--;
   }
-  concurrentContentRequests += 1;
-  try { return await realizeContentRequestInner(request, url, path); }
-  finally { concurrentContentRequests -= 1; }
 }
 
 export function internalFailure(cause: unknown): Response {

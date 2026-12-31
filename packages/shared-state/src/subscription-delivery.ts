@@ -2,10 +2,13 @@ import type {
   SharedStateSubscription,
   SharedStateSubscriptionEvent,
 } from "./model.js";
-import {
-  SHARED_STATE_LIMITS,
-  subscriptionRecordPayloadBytes,
-} from "./validation.js";
+import { subscriptionRecordPayloadBytes } from "./validation.js";
+
+// A single change, independent of size, can always enter an idle lane.
+const BACKLOG_EVENTS = 64;
+const BACKLOG_BYTES = 8 * 1024 * 1024;
+
+type Change = Extract<SharedStateSubscriptionEvent, { readonly type: "change" }>;
 
 export type SubscriptionDeactivation =
   | "closed"
@@ -15,13 +18,15 @@ export type SubscriptionDeactivation =
 
 /**
  * One ordered callback lane. Change accounting includes the callback currently
- * being awaited, so a slow listener cannot disappear from the frozen pending
+ * being awaited, so a slow listener cannot disappear from the pending
  * event/byte limits merely because delivery has started.
  */
 export class SharedStateSubscriptionDelivery implements SharedStateSubscription {
   private readonly queue: SharedStateSubscriptionEvent[] = [];
   private pendingChanges = 0;
   private pendingBytes = 0;
+  private firstUnmeasured?: Change;
+  private readonly measured = new WeakMap<Change, number>();
   private active = true;
   private delivering = false;
   private deliveryScheduled = false;
@@ -35,10 +40,16 @@ export class SharedStateSubscriptionDelivery implements SharedStateSubscription 
   enqueue(event: SharedStateSubscriptionEvent): void {
     if (!this.active || this.terminalQueued) return;
     if (event.type === "change") {
-      const bytes = changeBytes(event);
+      // An idle change can flow directly to its listener. Only compute JSON
+      // byte counts when a second change actually creates a backlog.
+      if (this.firstUnmeasured) {
+        this.pendingBytes = this.measure(this.firstUnmeasured);
+        this.firstUnmeasured = undefined;
+      }
+      const bytes = this.pendingChanges > 0 ? this.measure(event) : 0;
       if (
-        this.pendingChanges + 1 > SHARED_STATE_LIMITS.subscriptionPendingEvents ||
-        this.pendingBytes + bytes > SHARED_STATE_LIMITS.subscriptionPendingPayloadBytes
+        this.pendingChanges >= BACKLOG_EVENTS ||
+        (this.pendingChanges > 0 && this.pendingBytes + bytes > BACKLOG_BYTES)
       ) {
         this.discardQueuedChanges();
         this.terminalQueued = true;
@@ -46,6 +57,7 @@ export class SharedStateSubscriptionDelivery implements SharedStateSubscription 
         this.start();
         return;
       }
+      if (!this.pendingChanges) this.firstUnmeasured = event;
       this.pendingChanges += 1;
       this.pendingBytes += bytes;
     } else if (event.type === "terminal") {
@@ -89,8 +101,7 @@ export class SharedStateSubscriptionDelivery implements SharedStateSubscription 
         }
         if (!this.active) break;
         if (event.type === "change") {
-          this.pendingChanges -= 1;
-          this.pendingBytes -= changeBytes(event);
+          this.removeChange(event);
         }
         if (event.type === "terminal") {
           this.deactivate(event.reason);
@@ -103,12 +114,24 @@ export class SharedStateSubscriptionDelivery implements SharedStateSubscription 
     }
   }
 
+  private measure(event: Change): number {
+    const bytes = event.records.reduce((total, record) => total + subscriptionRecordPayloadBytes(record), 0);
+    this.measured.set(event, bytes);
+    return bytes;
+  }
+
+  private removeChange(event: Change): void {
+    if (this.firstUnmeasured === event) this.firstUnmeasured = undefined;
+    this.pendingChanges -= 1;
+    this.pendingBytes -= this.measured.get(event) ?? 0;
+    this.measured.delete(event);
+  }
+
   private discardQueuedChanges(): void {
     for (let index = this.queue.length - 1; index >= 0; index -= 1) {
       const event = this.queue[index];
       if (event?.type !== "change") continue;
-      this.pendingChanges -= 1;
-      this.pendingBytes -= changeBytes(event);
+      this.removeChange(event);
       this.queue.splice(index, 1);
     }
   }
@@ -117,17 +140,9 @@ export class SharedStateSubscriptionDelivery implements SharedStateSubscription 
     if (!this.active) return;
     this.active = false;
     this.queue.length = 0;
+    this.firstUnmeasured = undefined;
     this.pendingChanges = 0;
     this.pendingBytes = 0;
     this.onDeactivate(reason);
   }
-}
-
-function changeBytes(
-  event: Extract<SharedStateSubscriptionEvent, { readonly type: "change" }>,
-): number {
-  return event.records.reduce(
-    (total, record) => total + subscriptionRecordPayloadBytes(record),
-    0,
-  );
 }

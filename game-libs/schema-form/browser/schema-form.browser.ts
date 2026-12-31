@@ -55,7 +55,7 @@ function scalarString(value: unknown): value is string {
 function validateRootData(value: unknown): SchemaFormRenderDataV1 {
   if (!plainData(value) || !exact(value, ["cancelable", "fieldCount", "restorePending"], ["title", "description"]) ||
       typeof value.cancelable !== "boolean" ||
-      !Number.isInteger(value.fieldCount) || (value.fieldCount as number) < 0 || (value.fieldCount as number) > 128 ||
+      !Number.isSafeInteger(value.fieldCount) || (value.fieldCount as number) < 0 ||
       typeof value.restorePending !== "boolean" ||
       (value.title !== undefined && !scalarString(value.title)) ||
       (value.description !== undefined && !scalarString(value.description))) {
@@ -77,10 +77,9 @@ function validateFieldData(value: unknown): SchemaFormFieldRenderDataV1 {
     : value.kind === "select" ? ["value"] : [];
   if (!["string", "number", "boolean", "select"].includes(value.kind) ||
       !exact(value, [...baseRequired, ...kindRequired], [...baseOptional, ...kindOptional]) ||
-      !scalarString(value.key) || !scalarString(value.label) || typeof value.required !== "boolean" ||
+      !scalarString(value.key) || value.key.length === 0 || !scalarString(value.label) || typeof value.required !== "boolean" ||
       typeof value.restoreAllowed !== "boolean" ||
-      (value.localstorageKey !== undefined && (!scalarString(value.localstorageKey) || value.localstorageKey.length === 0 ||
-        new TextEncoder().encode(value.localstorageKey).byteLength > 256)) ||
+      (value.localstorageKey !== undefined && (!scalarString(value.localstorageKey) || value.localstorageKey.length === 0)) ||
       (value.restoreAllowed === true && value.localstorageKey === undefined) ||
       (value.description !== undefined && !scalarString(value.description)) ||
       (value.error !== undefined && (!scalarString(value.error) || value.error.length === 0))) {
@@ -121,10 +120,6 @@ function validateFieldData(value: unknown): SchemaFormFieldRenderDataV1 {
 function controlValue(event: Event): string {
   const target = event.currentTarget as HTMLElement & { value?: unknown };
   return typeof target.value === "string" ? target.value : "";
-}
-
-function eventFits(data: unknown): boolean {
-  try { return new TextEncoder().encode(JSON.stringify(data)).byteLength <= 131_072; } catch { return false; }
 }
 
 function denseDataArray(value: unknown): value is readonly unknown[] {
@@ -311,6 +306,8 @@ export class SchemaFormFieldElement extends LitElement {
   }
 }
 
+const mountedForms = new WeakMap<Document, SchemaFormElement[]>();
+
 export class SchemaFormElement extends LitElement {
   static get observedAttributes(): string[] {
     return [...new Set([...super.observedAttributes, "loading"])];
@@ -344,12 +341,10 @@ export class SchemaFormElement extends LitElement {
     .description { min-width: 0; margin: 0 0 1rem; color: var(--wa-color-neutral-60); overflow-wrap: anywhere; }
     ::slotted(lr-schema-form-field) { min-width: 0; max-width: 100%; margin-bottom: 1rem; }
     footer { justify-content: flex-end; border-top: 1px solid var(--wa-color-neutral-30); }
-    .size-error { min-width: 0; color: var(--wa-color-danger-60); margin-right: auto; overflow-wrap: anywhere; }
   `;
 
   private context?: WebPresentationContext;
   private current?: SchemaFormRenderDataV1;
-  private sizeError = false;
   private restoreAttempted = false;
   private restoreBarrier = false;
   private previousFocus?: HTMLElement;
@@ -363,22 +358,47 @@ export class SchemaFormElement extends LitElement {
   }
 
   connectedCallback(): void {
-    const active = document.activeElement;
-    this.previousFocus = active instanceof HTMLElement && active !== document.body && active !== document.documentElement
-      ? active
-      : undefined;
+    const doc = this.ownerDocument;
+    const forms = mountedForms.get(doc) ?? [];
+    if (!forms.includes(this)) {
+      let active = doc.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      this.previousFocus = active instanceof HTMLElement && active !== doc.body && active !== doc.documentElement
+        ? active
+        : undefined;
+      forms.push(this);
+      mountedForms.set(doc, forms);
+    }
     super.connectedCallback();
   }
 
   disconnectedCallback(): void {
-    const previousFocus = this.previousFocus;
-    this.previousFocus = undefined;
+    const doc = this.ownerDocument;
     super.disconnectedCallback();
     queueMicrotask(() => {
-      if (previousFocus === undefined || !previousFocus.isConnected ||
-          previousFocus.matches(":disabled, [inert], [hidden]") || previousFocus.closest("[inert]") !== null ||
-          previousFocus.getClientRects().length === 0) return;
-      try { previousFocus.focus({ preventScroll: true }); } catch { /* detached or no longer focusable */ }
+      // A projector move should not close or refocus the dialog.
+      if (this.isConnected && this.ownerDocument === doc) return;
+      const forms = mountedForms.get(doc);
+      if (!forms) return;
+      const index = forms.indexOf(this);
+      if (index === -1) return;
+      forms.splice(index, 1);
+      const previousFocus = this.previousFocus;
+      this.previousFocus = undefined;
+      const successor = forms[index];
+      if (successor) {
+        // Closing a lower modal leaves focus in its successor.
+        successor.previousFocus = previousFocus;
+        return;
+      }
+      if (previousFocus?.isConnected && !previousFocus.matches(":disabled, [inert], [hidden]") &&
+          previousFocus.closest("[inert]") === null && previousFocus.getClientRects().length !== 0) {
+        try { previousFocus.focus({ preventScroll: true }); } catch { /* detached or no longer focusable */ }
+      }
+      // Concurrent mounts can precede focus entering the lower dialog.
+      if (doc.activeElement === doc.body) {
+        forms.at(-1)?.shadowRoot?.querySelector("form")?.focus({ preventScroll: true });
+      }
     });
   }
 
@@ -401,7 +421,7 @@ export class SchemaFormElement extends LitElement {
   receiveRenderEvent(event: Readonly<{ readonly name: string; readonly data: Readonly<Record<string, unknown>> }>): void {
     if (event === null || typeof event !== "object" || event.name !== "validate-error") return;
     const data = event.data;
-    if (!plainData(data) || !exact(data, ["errors"], []) || !denseDataArray(data.errors) || !eventFits(data)) {
+    if (!plainData(data) || !exact(data, ["errors"], []) || !denseDataArray(data.errors)) {
       throw new TypeError("Invalid Schema Form validate-error event");
     }
     const fields = this.directFields();
@@ -450,12 +470,11 @@ export class SchemaFormElement extends LitElement {
     const fields = this.directFields();
     if (fields.length !== data.fieldCount || fields.some((field) => !field.hasRenderData())) return;
     this.restoreAttempted = true;
-    const baseline: Record<string, SchemaFormPresentationValueV1> = {};
+    const candidate: Record<string, SchemaFormPresentationValueV1> = {};
     for (const field of fields) {
       const entry = field.readFormValue();
-      Object.defineProperty(baseline, entry.key, { value: field.renderDataValue(), enumerable: true, writable: true, configurable: true });
+      Object.defineProperty(candidate, entry.key, { value: field.renderDataValue(), enumerable: true, writable: true, configurable: true });
     }
-    const candidate: Record<string, SchemaFormPresentationValueV1> = { ...baseline };
     const substitutions = new Map<SchemaFormFieldElement, SchemaFormPresentationValueV1>();
     for (const field of fields) {
       const metadata = field.storageMetadata();
@@ -474,25 +493,14 @@ export class SchemaFormElement extends LitElement {
         substitutions.set(field, value);
       } catch { /* Browser-local storage is best effort. */ }
     }
-    let accepted = candidate;
-    if (!eventFits({ values: candidate })) {
-      accepted = baseline;
-      substitutions.clear();
-    }
-    if (eventFits({ values: accepted })) {
+    try {
       for (const [field, value] of substitutions) field.applyRestoredValue(value);
-      try {
-        this.context?.emitCustomEvent("restore", { values: accepted });
-      } finally {
-        this.restoreBarrier = false;
-        this.syncDisabled();
-        this.requestUpdate();
-      }
-      return;
+      this.context?.emitCustomEvent("restore", { values: candidate });
+    } finally {
+      this.restoreBarrier = false;
+      this.syncDisabled();
+      this.requestUpdate();
     }
-    this.restoreBarrier = false;
-    this.syncDisabled();
-    this.requestUpdate();
   }
 
   fieldChanged(field: SchemaFormFieldElement): void {
@@ -521,16 +529,6 @@ export class SchemaFormElement extends LitElement {
 
   private emitSnapshot(name: "change" | "submit"): void {
     const data = { values: this.collectValues() };
-    const fits = eventFits(data);
-    if (!fits) {
-      this.sizeError = true;
-      this.requestUpdate();
-      return;
-    }
-    if (this.sizeError) {
-      this.sizeError = false;
-      this.requestUpdate();
-    }
     if (name === "submit") this.saveDraft(data.values);
     this.context?.emitCustomEvent(name, data);
   }
@@ -545,6 +543,7 @@ export class SchemaFormElement extends LitElement {
   }
 
   private hideRequested(event: Event): void {
+    if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (!this.interactionDisabled() && this.current?.cancelable === true) this.cancel();
   }
@@ -561,7 +560,7 @@ export class SchemaFormElement extends LitElement {
         @keydown=${this.stop} @keyup=${this.stop}
         @pointerdown=${this.stop} @pointermove=${this.stop} @pointerup=${this.stop} @pointercancel=${this.stop}
         @click=${this.stop}>
-        <form class="shell" novalidate @submit=${(event: Event) => { event.preventDefault(); this.submit(); }}>
+        <form class="shell" tabindex="-1" novalidate @submit=${(event: Event) => { event.preventDefault(); this.submit(); }}>
           <header>
             <h2>${data?.title ?? ""}</h2>
             ${cancelable ? html`<wa-button type="button" aria-label="Close" .disabled=${disabled} @click=${this.cancel}>Close</wa-button>` : nothing}
@@ -571,7 +570,6 @@ export class SchemaFormElement extends LitElement {
             <slot></slot>
           </div>
           <footer>
-            ${this.sizeError ? html`<div class="size-error" role="alert">Form data is too large</div>` : nothing}
             ${cancelable ? html`<wa-button type="button" .disabled=${disabled} @click=${this.cancel}>Cancel</wa-button>` : nothing}
             <wa-button type="submit" variant="brand" .disabled=${disabled} .loading=${loading}>Submit</wa-button>
           </footer>

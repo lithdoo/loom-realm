@@ -181,14 +181,14 @@ test("byte overflow is independent from count overflow and remains subscription-
   assert.equal(healthy, 34);
 });
 
-test("one client accepts 64 live subscriptions and rejects the 65th before installation", async () => {
+test("subscription cardinality is independent of listener backlog", async () => {
   const hub = createSessionEventHub();
   const client = createSessionEventClient(createInMemorySessionEventBinding(hub, "source"));
   const subscriptions = [];
   for (let index = 0; index < 64; index += 1) {
     subscriptions.push(await client.subscribe([`channel-${index}`], () => {}));
   }
-  await assert.rejects(client.subscribe(["channel-65"], () => {}), { code: "LIMIT_EXCEEDED" });
+  subscriptions.push(await client.subscribe(["channel-65"], () => {}));
   subscriptions[0].close();
   const replacement = await client.subscribe(["channel-replacement"], () => {});
   replacement.close();

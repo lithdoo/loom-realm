@@ -24,6 +24,7 @@ test("Session Events package and Subsystem author boundary expose the frozen sur
     assert.match(events, new RegExp(`\\b${name}\\b`));
     assert.match(subsystem, new RegExp(`\\b${name}\\b`));
   }
+  assert.doesNotMatch(events, /SESSION_EVENT_LIMITS/);
   assert.match(subsystemModel, /readonly events: SessionEventClient/);
   assert.match(host, /SessionEventsRuntimeCapability/);
   assert.match(hostRuntime, /readonly events: SessionEventsRuntimeCapability/);
@@ -90,19 +91,20 @@ test("PWA keeps the closed bootstrap and provisions a dedicated Event MessagePor
   assert.doesNotMatch(eventBinding, /seenRequests|seenBindings/);
 });
 
-test("root and CI expose build, integration, qualification-only, and full gates", async () => {
-  const [pkg, ci, runner] = await Promise.all([
-    read("package.json"),
-    read(".github/workflows/ci.yml"),
-    read("scripts/ci/run-capability.mjs"),
-  ]);
-  for (const script of [
-    "build:session-events-stack",
-    "test:session-events:packages",
-    "test:session-events:qualification:run",
-    "test:session-events:qualification",
-  ]) assert.match(pkg, new RegExp(`"${script}"`));
-  assert.match(ci, /name: Session Events v1 qualification[\s\S]*run-capability\.mjs session-events-after-pwa/);
-  assert.match(runner, /"session-events"\(\)[\s\S]*test:session-events:qualification/);
-  assert.match(runner, /"session-events-after-pwa"\(\)[\s\S]*session-events-v1\/qualification\.test\.mjs/);
+test("Session Events integration and browser evidence share one qualification plan", async () => {
+  const { testPlan } = await import("../../scripts/ci/test-plan.mjs");
+  const pkg = JSON.parse(await read("package.json"));
+  for (const script of ["build:packages", "test:core", "test:scope", "test:regression"]) assert.ok(pkg.scripts[script]);
+  const ci = await read(".github/workflows/ci.yml");
+  assert.match(ci, /needs\.impact\.outputs\.pwa.*\x27pwa\x27/);
+  const plan = await testPlan(["session-events"]);
+  const browser = await testPlan(["pwa"]);
+  const node = await testPlan(["core"]);
+  for (const file of ["test/session-events-v1/qualification.test.mjs", "apps/pwa/test/provisioning-bridges.test.mjs"]) {
+    assert.ok(browser.tests.includes(file), file);
+  }
+  for (const file of plan.tests) assert.ok(browser.tests.includes(file) || node.tests.includes(file), file);
+  assert.ok(plan.tests.includes("packages/session-events/test/hub.test.mjs"));
+  assert.deepEqual(plan.e2e, browser.e2e);
+  assert.ok(plan.e2e.includes("apps/pwa/test/lifecycle.e2e.test.mjs"));
 });

@@ -1,17 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { CarrierClosed, MessageCarrier } from "@loomrealm/foundation";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
-
-export interface DataBufferPolicy {
-  readonly maxMessages: number;
-  readonly maxBytes: number;
-}
-
-export const DEFAULT_DATA_BUFFER_POLICY: DataBufferPolicy = Object.freeze({
-  maxMessages: 64,
-  maxBytes: 1_048_576,
-});
+import { WEBSOCKET_WINDOW } from "./websocket-window.js";
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -56,6 +48,7 @@ async function createEndpoint(onConnection: (socket: WebSocket) => void): Promis
   let claimed = false;
   const connected = deferred<WebSocket>();
   const server = new WebSocketServer({
+    maxPayload: WEBSOCKET_WINDOW.maxBytes,
     host: "127.0.0.1",
     port: 0,
     path: capabilityPath,
@@ -92,7 +85,6 @@ export interface DesktopDataWebSocketPair {
 }
 
 export async function createDesktopDataWebSocketPair(
-  policy: DataBufferPolicy,
   onFailure: (cause: unknown) => void,
 ): Promise<DesktopDataWebSocketPair> {
   let renderer: Endpoint | null = null;
@@ -143,7 +135,7 @@ export async function createDesktopDataWebSocketPair(
       }
       const message = typeof data === "string" ? data : data.toString("utf8");
       const bytes = Buffer.byteLength(message, "utf8");
-      if (queue.length + 1 > policy.maxMessages || queuedBytes + bytes > policy.maxBytes) {
+      if (queue.length + 1 > WEBSOCKET_WINDOW.maxMessages || queuedBytes + bytes > WEBSOCKET_WINDOW.maxBytes) {
         fail(new Error("Data relay buffer exceeded"));
         return;
       }
@@ -195,11 +187,10 @@ export async function createDesktopDataWebSocketPair(
 export function connectBoundedDataCarrier(
   endpoint: string,
   signal: AbortSignal,
-  policy: DataBufferPolicy,
 ): Promise<MessageCarrier> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(endpoint);
+    const socket = new WebSocket(endpoint, { maxPayload: WEBSOCKET_WINDOW.maxBytes });
     let settled = false;
     const fail = (reason: unknown) => {
       if (settled) return;
@@ -214,13 +205,13 @@ export function connectBoundedDataCarrier(
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", abort);
-      resolve(createBoundedCarrier(socket, policy));
+      resolve(createFramedCarrier(createBoundedCarrier(socket)));
     });
     socket.once("error", fail);
   });
 }
 
-function createBoundedCarrier(socket: WebSocket, policy: DataBufferPolicy): MessageCarrier {
+function createBoundedCarrier(socket: WebSocket): MessageCarrier {
   const terminal = deferred<CarrierClosed>();
   const queue: string[] = [];
   const waiters: Array<(result: IteratorResult<string>) => void> = [];
@@ -244,7 +235,7 @@ function createBoundedCarrier(socket: WebSocket, policy: DataBufferPolicy): Mess
     const waiter = waiters.shift();
     if (waiter !== undefined) { waiter({ done: false, value: message }); return; }
     const bytes = Buffer.byteLength(message, "utf8");
-    if (queue.length + 1 > policy.maxMessages || queuedBytes + bytes > policy.maxBytes) {
+    if (queue.length + 1 > WEBSOCKET_WINDOW.maxMessages || queuedBytes + bytes > WEBSOCKET_WINDOW.maxBytes) {
       lose(new Error("Role-undelivered Data buffer exceeded"));
       return;
     }

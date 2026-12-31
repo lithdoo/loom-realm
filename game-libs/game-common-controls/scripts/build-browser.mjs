@@ -13,3 +13,13 @@ await build({
   },
   logLevel: "info",
 });
+
+await build({
+  entryPoints: ["browser/controls-settings.browser.ts"],
+  outfile: "dist/browser/controls-settings.browser.js",
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  target: ["es2022"],
+  logLevel: "info",
+});

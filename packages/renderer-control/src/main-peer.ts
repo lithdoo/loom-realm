@@ -1,3 +1,4 @@
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { JsonValue } from "@loomrealm/wire";
 import type {
@@ -167,7 +168,10 @@ class MainPeer implements MainRendererControlPeer {
       const code = diagnostic === "invalid-params" ? -32602 : -32600;
       const message = diagnostic === "invalid-params" ? "Invalid params" : "Invalid Request";
       const body = { jsonrpc: "2.0", id: null, error: { code, message } } as JsonValue;
-      void this.carrier.send(encodeRendererControlMessage(body)).catch(() => {});
+      void this.carrier.send(encodeRendererControlMessage(body))
+        .finally(() => this.carrier.close()).catch(() => {});
+      this.commit({ kind: "protocol-fatal", cause }, false);
+      return;
     }
     this.commit({ kind: "protocol-fatal", cause });
   }
@@ -176,5 +180,5 @@ class MainPeer implements MainRendererControlPeer {
 export function createMainRendererControlPeer(options: MainRendererControlPeerOptions): MainRendererControlPeer {
   if (options === null || typeof options !== "object" || options.carrier === null || typeof options.carrier !== "object" || typeof options.carrier.send !== "function" || typeof options.carrier.messages !== "function" || typeof options.carrier.close !== "function" || !(options.carrier.closed instanceof Promise) || typeof options.acceptHello !== "function")
     throw new TypeError("Invalid Main Renderer Control options");
-  return new MainPeer(options.carrier, options.acceptHello);
+  return new MainPeer(createFramedCarrier(options.carrier), options.acceptHello);
 }

@@ -78,6 +78,7 @@ export class DataRuntime {
     // Encoding belongs to this caller operation. Representation/getter/Proxy
     // failure rejects only this call and does not retire a healthy Data peer.
     const text = encodeForRole(message, this.role);
+    if (this.terminalValue) return Promise.resolve(freeze({ kind: "terminal", terminal: this.terminalValue }));
     return new Promise<DataSendOutcome>((resolve) => {
       this.sendQueue.push({ text, resolve });
       this.drainSends();
@@ -153,20 +154,23 @@ export class DataRuntime {
     record.text = null;
     if (text === null) throw new Error("Data writer record lost its application unit");
     this.sending = true;
-    void this.carrier.send(text).then(
-      () => {
-        this.sending = false;
-        // A physical send that was already admitted keeps the existing race
-        // result: carrier success settles sent even if terminal won meanwhile.
-        record.resolve(freeze({ kind: "sent" }));
-        this.drainSends();
-      },
-      (cause) => {
-        this.sending = false;
-        const terminal = this.terminalValue ?? this.commit({ kind: "carrier-lost", cause });
-        record.resolve(freeze({ kind: "terminal", terminal }));
-      },
-    );
+    void this.writeRecord(record, text);
+  }
+
+  private async writeRecord(record: SendRecord, text: string): Promise<void> {
+    try {
+      // Host adapters can throw during admission as well as reject later.
+      await this.carrier.send(text);
+    } catch (cause) {
+      this.sending = false;
+      const terminal = this.terminalValue ?? this.commit({ kind: "carrier-lost", cause });
+      record.resolve(freeze({ kind: "terminal", terminal }));
+      return;
+    }
+    this.sending = false;
+    // A physical send already admitted keeps its own result across termination.
+    record.resolve(freeze({ kind: "sent" }));
+    this.drainSends();
   }
 
   private settleQueued(terminal: DataTerminal): void {
@@ -184,7 +188,10 @@ export class DataRuntime {
     this.terminalValue = terminal;
     this.terminalDeferred.resolve(terminal);
     this.settleQueued(terminal);
-    if (closeCarrier) void this.carrier.close().catch(() => undefined);
+    if (closeCarrier) {
+      try { void this.carrier.close().catch(() => undefined); }
+      catch { /* terminal is already authoritative */ }
+    }
     return terminal;
   }
 }

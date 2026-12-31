@@ -13,14 +13,16 @@
       "types": "./dist/subsystem.d.ts",
       "import": "./dist/subsystem.js"
     },
-    "./browser/device-input.browser.js": "./dist/browser/device-input.browser.js"
+    "./browser/device-input.browser.js": "./dist/browser/device-input.browser.js",
+    "./browser/controls-settings.browser.js": "./dist/browser/controls-settings.browser.js"
   },
   "files": [
     "dist/",
     "README.md"
   ],
   "sideEffects": [
-    "./dist/browser/device-input.browser.js"
+    "./dist/browser/device-input.browser.js",
+    "./dist/browser/controls-settings.browser.js"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.browser.json && node scripts/build-browser.mjs",

@@ -20,7 +20,7 @@ import {
   createBrowserRendererViewportSource,
 } from "@loomrealm/renderer/browser-window";
 import { pwaPath } from "./base-path.js";
-import { createMessagePortCarrier } from "./message-port-carrier.js";
+import { createDataPortCarrier, createMessagePortCarrier } from "./message-port-carrier.js";
 
 // Bootstrap scripts/styles are document capabilities, not Session
 // capabilities. Keep their verified blob URLs and evaluation facts across a
@@ -162,7 +162,7 @@ export class PwaRendererDataBinding {
     if (typeof connectionId !== "string" || connectionId.length === 0) throw new TypeError("Invalid Renderer Data connection identity");
     const slot = this.slot(tuple.subsystemKey);
     if (slot.current !== null) throw new Error("Renderer Data must be revoked before replacement");
-    const current = { tuple, connectionId, carrier: createMessagePortCarrier(port), delivered: false };
+    const current = { tuple, connectionId, carrier: createDataPortCarrier(port), delivered: false };
     slot.current = current;
     const waiter = slot.waiter;
     if (waiter !== null && same(waiter.tuple, tuple) && !waiter.signal.aborted) { slot.waiter = null; current.delivered = true; waiter.resolve(current.carrier); }
@@ -192,16 +192,10 @@ export interface PwaRendererHost {
   close(): void;
 }
 
-export async function createPwaRendererHost(installationId: string, presentation: unknown, signal: AbortSignal, onProjection?: (valid: boolean) => void): Promise<PwaRendererHost> {
+export async function createPwaRendererHost(installationId: string, presentation: unknown, signal: AbortSignal,
+  onProjection?: (valid: boolean) => void, onFailure?: (cause: unknown) => void): Promise<PwaRendererHost> {
   if (documentBootstrapFailure !== null) {
     throw new Error("PWA presentation bootstrap previously failed in this document", { cause: documentBootstrapFailure });
-  }
-  if (!customElements.get("lr-demo-panel")) {
-    customElements.define("lr-demo-panel", class extends HTMLElement {
-      receiveRenderData(data: Readonly<Record<string, unknown>>): void {
-        this.textContent = typeof data.title === "string" ? data.title : "";
-      }
-    });
   }
   const data = new PwaRendererDataBinding();
   const presentationEvents = new PwaPresentationEventBinding();
@@ -268,6 +262,7 @@ export async function createPwaRendererHost(installationId: string, presentation
     reportFailure(cause) {
       failed = true;
       notify();
+      onFailure?.(cause);
       console.error("LoomRealm presentation failed", cause);
       document.documentElement.dataset.loomrealmPresentation = "failed";
       document.documentElement.dataset.loomrealmPresentationError = cause instanceof Error ? cause.message : String(cause);
@@ -280,7 +275,7 @@ export async function createPwaRendererHost(installationId: string, presentation
       catch (cause) { failed = true; throw cause; }
       finally {
         if (--projecting === 0) {
-          projected = !!source.read()?.subsystems.some(s => s.eligible && s.domains.some(d => d.roots.length > 0));
+          projected = !!source.read()?.subsystems.some(s => s.eligible && s.domains.length > 0);
           notify();
         }
       }

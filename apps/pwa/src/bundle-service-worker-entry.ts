@@ -1,6 +1,8 @@
 import "./service-worker.js";
-import { launchLimit, launchPath, indexPath, parseLaunch } from "./offline-format.mjs";
-import { download, shellAsset, stage, TransportFailure, verifyShell } from "./offline-shell.js";
+import { navigationAction, navigationUrl, recovery, routes } from "./shell-config.js";
+import { failureCode, ShellFailure } from "./shell-failure.js";
+import { launchPath, indexPath, parseLaunch } from "./offline-format.mjs";
+import { attachShell, downloadLaunch, shellAsset, stage, ShellDamage, TransportFailure, verifyShell } from "./offline-shell.js";
 import {
   bound, change, directory, generation, inspect, lockPrefix, scope, verified,
   type Binding, type Directory, type Snapshot,
@@ -11,13 +13,23 @@ import { collectOfflineGarbage } from "./offline-gc.js";
 const sw = self as unknown as ServiceWorkerGlobalScope;
 const base = new URL(scope, sw.location.origin).href;
 
-function errorPage(cause: unknown, trial = false, repair = false) {
-  console.warn("PWA navigation stopped", cause);
-  const message = trial ? "更新已下载，尚未验证" : "启动失败，请联网完成安装或修复";
-  const link = repair ? '<a href="?lr-repair=1">联网修复旧版本并检查更新</a>' : trial ? '<a href="?lr-trial=1">试运行更新</a>' : '<a href="?lr-local=1">使用已验证版本</a>';
-  return new Response('<!doctype html><html data-loomrealm-product="failed"><meta charset="utf-8"><p>' +
-    message + '</p><a href="./">重试</a> ' + link, { status: 503,
-    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+function escapeHtml(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function recoveryPage(current: string, reason: "failed" | "trial" | "repair" | "restart") {
+  const link = (label: string, action?: Parameters<typeof navigationUrl>[1]) =>
+    '<a href="' + escapeHtml(navigationUrl(current, action)) + '">' + escapeHtml(label) + "</a>";
+  const message = reason === "repair" ? recovery.failed : recovery[reason];
+  const action = reason === "trial" ? link(recovery.runTrial, "lr-trial") : reason === "repair" ?
+    link(recovery.repair, "lr-repair") : link(recovery.local, "lr-local");
+  return new Response('<!doctype html><html data-loomrealm-product="failed" lang="' + escapeHtml(recovery.lang) +
+    '"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><p>' + escapeHtml(message) +
+    "</p>" + (reason === "restart" ? "" : link(recovery.retry) + " " + action), {
+    status: reason === "restart" ? 200 : 503,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; base-uri 'none'" },
+  });
 }
 
 async function usable(snapshot?: Snapshot) {
@@ -38,18 +50,17 @@ sw.addEventListener("install", event => event.waitUntil((async () => {
 })()));
 
 async function probe(signal: AbortSignal): Promise<Snapshot> {
-  const { bytes } = await download(launchPath, "application/json", launchLimit,
-    AbortSignal.any([signal, AbortSignal.timeout(3000)]));
-  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const raw = await downloadLaunch(signal);
   const { value, D, L } = await parseLaunch(raw, scope);
   const meta = value.offlineRelease;
   const snapshot: Snapshot = { raw, D, L, G: meta?.generation ?? generation, R: meta?.release };
   if (!meta) {
-    if ((await directory()).highest || (await listInstallations()).some(r => r.sourceV2?.scope === scope && r.sourceV2.appId !== null)) {
+    if ((await directory()).highest || (await listInstallations()).some(r => r.source?.scope === scope && r.source.appId !== null)) {
       throw Error("Cannot downgrade a sealed PWA");
     }
     return snapshot;
   }
+  await attachShell(snapshot, signal);
   signal.throwIfAborted();
   await change(state => {
     if (state.appId && state.appId !== meta.appId || state.highest > meta.release ||
@@ -57,7 +68,10 @@ async function probe(signal: AbortSignal): Promise<Snapshot> {
     state.appId = meta.appId;
     state.highest = meta.release;
     state.digest = D;
-    if (state.pending?.D !== D) state.pending = snapshot;
+    if (state.permitted?.D !== D) delete state.permitted;
+    if (state.good?.D !== D) {
+      state.pending = state.pending?.D === D ? { ...state.pending, ...snapshot } : snapshot;
+    }
   });
   return snapshot;
 }
@@ -65,18 +79,24 @@ async function probe(signal: AbortSignal): Promise<Snapshot> {
 async function prepare(snapshot: Snapshot, signal: AbortSignal) {
   return navigator.locks.request(lockPrefix + "stage", { signal }, async () => {
     const state = await directory();
-    if (state.digest !== snapshot.D) throw Error("Superseded PWA release");
+    if (state.digest !== snapshot.D) throw new ShellFailure("superseded", "Superseded PWA release");
     for (const existing of [state.pending, state.good, state.previous, state.permitted]) {
       if (existing?.D !== snapshot.D || !existing.cache) continue;
-      try { await verifyShell(existing); return existing; }
+      try { await verifyShell(existing, signal); return existing; }
       catch { /* Repair by staging a fresh cache. Never mutate a live snapshot. */ }
     }
-    const sealed = await stage(snapshot, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
-    await change(current => {
-      if (current.digest !== sealed.D || current.revocation !== state.revocation) throw Error("Stale PWA candidate");
-      current.pending = sealed;
-    });
-    return sealed;
+    const sealed = await stage(snapshot, signal);
+    try {
+      await change(current => {
+        signal.throwIfAborted();
+        if (current.digest !== sealed.D || current.revocation !== state.revocation) throw new ShellFailure("superseded", "Stale PWA candidate");
+        current.pending = sealed;
+      });
+      return sealed;
+    } catch (cause) {
+      await caches.delete(sealed.cache).catch(() => {});
+      throw cause;
+    }
   });
 }
 
@@ -90,23 +110,22 @@ async function bind(event: FetchEvent, snapshot: Snapshot, mode: Binding["mode"]
     if (state.revocation !== revision || snapshot.G !== generation ||
         mode === "plain" && state.highest || mode === "online" && state.digest !== snapshot.D ||
         mode === "local" && ![state.good, state.previous].some(r => r?.D === snapshot.D) ||
-        mode === "trial" && (state.permitted?.D !== snapshot.D || state.digest !== snapshot.D || state.trialUsed === snapshot.D)) {
+        mode === "trial" && (state.permitted?.D !== snapshot.D || state.digest !== snapshot.D)) {
       throw Error("Expired PWA navigation");
     }
-    if (mode === "trial") state.trialUsed = snapshot.D;
     state.clients[id] = { ...snapshot, mode, revocation: revision, attempt: crypto.randomUUID(), created: Date.now() };
   });
   return response;
 }
 
-async function local(event: FetchEvent, trial = false) {
+async function local(event: FetchEvent, trial = false, previous = false) {
   const state = await directory();
-  for (const snapshot of trial ? [state.permitted] : [state.good, state.previous]) {
+  for (const snapshot of trial ? [state.permitted] : previous ? [state.previous] : [state.good, state.previous]) {
     if (snapshot && await usable(snapshot)) return bind(event, snapshot, trial ? "trial" : "local", state.revocation);
   }
-  return errorPage("No confirmed PWA release",
-    !trial && state.permitted?.G === generation && state.trialUsed !== state.permitted.D,
-    state.good?.G === generation && !!state.pending && state.pending.G !== generation);
+  return recoveryPage(event.request.url,
+    !trial && state.permitted?.G === generation && state.digest === state.permitted.D ? "trial" :
+    !!state.good && !!state.pending && state.pending.G !== generation ? "repair" : "failed");
 }
 
 // An unusable old shell cannot display the update prompt. Only the explicit
@@ -114,19 +133,20 @@ async function local(event: FetchEvent, trial = false) {
 async function repair(event: FetchEvent) {
   const target = await probe(event.request.signal);
   const state = await directory();
-  if (target.G === generation || state.good?.G !== generation || state.pending?.D !== target.D) {
+  if (target.G === generation || !state.good || state.pending?.D !== target.D) {
     throw Error("PWA repair target changed");
   }
   for (const old of [state.good, state.previous]) {
     if (!old || old.G !== generation) continue;
     // Storage errors propagate. Only a missing cache or verified invalid
     // installation can authorize repair without the old Window.
-    if (old.cache && await caches.has(old.cache) && await verified(old)) {
-      const cache = await caches.open(old.cache);
-      const files = (await inspect(old)).offlineRelease!.required;
-      const present = await Promise.all(files.map(file => cache.match(scope + file.path)));
-      if (present.every(Boolean)) throw Error("Old PWA release still present");
+    if (!await verified(old)) continue;
+    try { await verifyShell(old, event.request.signal); }
+    catch (cause) {
+      if (cause instanceof ShellDamage) continue;
+      throw cause;
     }
+    throw Error("Old PWA release still present");
   }
   await change(current => {
     if (current.digest !== target.D || current.revocation !== state.revocation ||
@@ -136,17 +156,24 @@ async function repair(event: FetchEvent) {
     delete current.previous;
   });
   await sw.registration.update();
-  return new Response('<!doctype html><meta charset="utf-8">请关闭所有游戏窗口后联网重新打开。', {
-    headers: { "Content-Type": "text/html", "Cache-Control": "no-store" },
-  });
+  return recoveryPage(event.request.url, "restart");
 }
 
-async function navigate(event: FetchEvent, query: string) {
+async function navigate(event: FetchEvent, url: URL) {
   if (!event.resultingClientId) throw Error("Missing PWA document identity");
-  if (query === "?lr-repair=1") return repair(event);
-  if (query) return local(event, query === "?lr-trial=1");
+  const action = navigationAction(url);
+  if (action === "lr-repair") return repair(event);
+  if (action === "lr-local" || action === "lr-trial" || action === "lr-previous") {
+    return local(event, action === "lr-trial", action === "lr-previous");
+  }
   const signal = event.request.signal;
   const initial = await directory();
+  // A verified local release does not imply consent to probe or download a new one.
+  if (!action) {
+    for (const snapshot of [initial.good, initial.previous]) {
+      if (snapshot && await usable(snapshot)) return bind(event, snapshot, "local", initial.revocation);
+    }
+  }
   try {
     const snapshot = await probe(signal);
     if (!snapshot.R) return bind(event, snapshot, "plain", initial.revocation);
@@ -166,21 +193,29 @@ sw.addEventListener("message", event => {
   const data = event.data;
   const port = event.ports[0];
   if (!source || !("id" in source) || source.type !== "window" || !source.url.startsWith(base) || !port ||
-      !data || data.version !== 1 || typeof data.requestId !== "string" || Object.keys(data).length !== 3 ||
-      !["loomrealm.pwa.offline-binding", "loomrealm.pwa.prepare-update"].includes(data.type)) return;
+      !data || data.version !== 1 || typeof data.requestId !== "string" || Object.keys(data).length !== (data.type === "loomrealm.pwa.prepare-update" ? 4 : 3) ||
+      !["loomrealm.pwa.offline-binding", "loomrealm.pwa.prepare-update", "loomrealm.pwa.check-update"].includes(data.type)) return;
   event.waitUntil((async () => {
     const state = await directory();
     const binding = bound(state, source.id);
     const { G, D, L, R, mode, attempt } = binding;
     await inspect(binding);
-    if (data.type === "loomrealm.pwa.prepare-update") {
-      if (!state.pending || state.pending.G === generation) throw Error("Missing PWA update");
-      const staged = await prepare(state.pending, AbortSignal.timeout(20000));
+    const transfer = new AbortController();
+    port.onmessage = event => { if (event.data === "cancel") transfer.abort(); };
+    if (data.type === "loomrealm.pwa.check-update") {
+      const latest = await probe(transfer.signal);
+      port.postMessage({ version: 1, requestId: data.requestId, D: latest.D });
+    } else if (data.type === "loomrealm.pwa.prepare-update") {
+      if (!state.pending || state.pending.D === D || state.pending.D !== data.digest || state.digest !== data.digest) {
+        throw new ShellFailure("superseded", "PWA candidate changed");
+      }
+      const staged = await prepare(state.pending, transfer.signal);
       port.postMessage({ version: 1, requestId: data.requestId, D: staged.D });
     } else {
       port.postMessage({ version: 1, requestId: data.requestId, G, mode, attempt, D, L, ...(R ? { R } : {}) });
     }
-  })().catch(() => port.postMessage(null)).finally(() => port.close()));
+  })().catch(cause => port.postMessage({ version: 1, requestId: data.requestId, error: failureCode(cause) }))
+    .finally(() => port.close()));
 });
 
 async function asset(event: FetchEvent, path: string, query: string) {
@@ -241,11 +276,14 @@ sw.addEventListener("fetch", event => {
   if (!request.url.startsWith(base) || request.method !== "GET" || request.headers.has("range")) return;
   const url = new URL(request.url);
   const path = url.pathname.slice(scope.length);
-  if (path.startsWith("_lr/") || path.startsWith("packs/") ||
+  if (path.startsWith("_lr/") || path.startsWith("packs/") || path.startsWith("indexes/") ||
       [indexPath, "service-worker.js", "generation.json"].includes(path)) return;
   if (request.mode === "navigate") {
-    if ((path === "" || path === "index.html") && ["", "?lr-local=1", "?lr-trial=1", "?lr-repair=1"].includes(url.search)) {
-      const navigation = navigate(event, url.search).catch(error => errorPage(error));
+    if (routes.has(path)) {
+      const navigation = navigate(event, url).catch(error => {
+        console.warn("PWA navigation stopped", error);
+        return recoveryPage(request.url, "failed");
+      });
       event.respondWith(navigation);
       event.waitUntil(navigation.then(() => collectOfflineGarbage(sw)).catch(error => console.warn("Offline GC deferred", error)));
     }

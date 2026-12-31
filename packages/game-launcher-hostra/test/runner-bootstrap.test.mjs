@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseRunnerBootstrap } from "../dist/runner/bootstrap.js";
+import { validateLogicalModule } from "../dist/manifest.js";
 
 function encoded(overrides = {}) {
   return JSON.stringify({
@@ -29,6 +30,15 @@ test("Runner bootstrap validation is closed and deeply immutable", () => {
     delete value.sharedStateEndpoint;
     parseRunnerBootstrap(JSON.stringify(value));
   });
-  assert.throws(() => parseRunnerBootstrap(encoded({ frameDeadlineMs: 999 })));
-  assert.throws(() => parseRunnerBootstrap("x".repeat(16_385)));
+  assert.throws(() => parseRunnerBootstrap(encoded({ frameDeadlineMs: 0 })));
+  const subsystemKey = "s".repeat(16_385);
+  assert.equal(parseRunnerBootstrap(encoded({ subsystemKey, frameDeadlineMs: 999 })).subsystemKey, subsystemKey);
+});
+
+test("module path syntax permits long names without admitting traversal or absolute paths", () => {
+  const path = "a".repeat(150) + "/" + "part/".repeat(100) + "game.mjs";
+  assert.equal(validateLogicalModule(path), path);
+  assert.throws(() => validateLogicalModule("../" + path));
+  assert.throws(() => validateLogicalModule("/" + path));
+  assert.throws(() => validateLogicalModule("C:/" + path));
 });

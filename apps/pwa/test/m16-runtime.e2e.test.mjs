@@ -1,12 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { isolatedContext } from "./helpers/chromium.mjs";
 import { openProduct, productUrl, waitForDemo } from "./helpers/browser.mjs";
 
 test("a Window without an accepted Service Worker controller never creates a Session", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const context = await isolatedContext({ serviceWorkers: "block" });
   try {
-    const context = await browser.newContext({ serviceWorkers: "block" });
     const page = await context.newPage();
     await page.goto(productUrl, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === "failed", null, { timeout: 10_000 });
@@ -14,7 +13,7 @@ test("a Window without an accepted Service Worker controller never creates a Ses
     assert.equal(state.sessionEpoch, null);
     assert.equal(state.statuses.length, 0);
     assert.match(state.failure, /Service Worker|controller/i);
-  } finally { await browser.close(); }
+  } finally { await context.close(); }
 });
 
 test("M16 runs the real SW -> Session Worker -> nested Runtime Worker vertical", async () => {
@@ -30,7 +29,7 @@ test("M16 runs the real SW -> Session Worker -> nested Runtime Worker vertical",
       const info = await (await fetch("/_lr/internal/runtime-info", { cache: "no-store" })).json();
       const databases = await indexedDB.databases();
       const opfs = await navigator.storage.getDirectory();
-      const product = await opfs.getDirectoryHandle("loomrealm-pwa-v2");
+      const product = await opfs.getDirectoryHandle("loomrealm-pwa-v3");
       const installations = await product.getDirectoryHandle("installations");
       const names = [];
       for await (const [name] of installations.entries()) names.push(name);
@@ -49,7 +48,7 @@ test("M16 runs the real SW -> Session Worker -> nested Runtime Worker vertical",
     assert.equal(evidence.info.buildId, "loomrealm-pwa-v1");
     assert.equal(evidence.info.generation, evidence.generation);
     assert.match(evidence.epoch, /^[0-9a-f]{48}$/);
-    assert(evidence.databases.includes("loomrealm-pwa-installations-v3"));
+    assert(evidence.databases.includes("loomrealm-pwa-installations-v4"));
     assert(evidence.opfsRoots.length > 0);
     assert(evidence.statuses.some((entry) => entry.status === "prepared"));
     assert(evidence.statuses.some((entry) => entry.status === "main-started"));
@@ -105,11 +104,18 @@ test("generation mismatch, PREPARE rejection, module ABI failure, and unexpected
           try { message.port?.close(); } catch {}
           bridge.port1.postMessage({ formatVersion: 1, type: "install/result", requestId: message.requestId, sessionEpoch: "isolated-epoch", ok: true });
         };
+        const finish = result => {
+          clearTimeout(timer);
+          worker.terminate();
+          bridge.port1.close();
+          lifecycle.port1.close();
+          resolve(result);
+        };
+        const timer = setTimeout(() => finish([...statuses, { timeout: true }]), 15_000);
         worker.onmessage = (event) => {
           statuses.push(event.data);
-          if (event.data?.status === "failed" || event.data?.status === "settled") { worker.terminate(); bridge.port1.close(); resolve(statuses); }
+          if (event.data?.status === "failed" || event.data?.status === "settled") finish(statuses);
         };
-        setTimeout(() => { worker.terminate(); bridge.port1.close(); resolve([...statuses, { timeout: true }]); }, 15_000);
         worker.postMessage({ formatVersion: 1, sessionEpoch: "isolated-epoch", installationId, expectedServiceWorker, windowBridgePort: bridge.port2, hostLifecyclePort: lifecycle.port2, hostLifecycleState: "foreground" }, [bridge.port2, lifecycle.port2]);
       });
       const generation = window.__loomrealmPwa.serviceWorkerGeneration;

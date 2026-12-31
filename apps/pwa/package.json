@@ -3,17 +3,15 @@
   "version": "0.1.0-beta.9",
   "private": true,
   "type": "module",
+  "exports": { "./build": "./scripts/build-bundle.mjs" },
   "scripts": {
-    "build": "npm run build -w @loomrealm-game/common-controls -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && node scripts/build.mjs",
-    "build:qualification": "npm run build -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm-game/common-controls -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && node scripts/build.mjs --qualification",
-    "test:unit": "node --test --test-concurrency=1 test/installation-limits.test.mjs test/base-path.test.mjs test/build-generation.test.mjs test/content-manifest.test.mjs test/data-broker.test.mjs test/deploy-staging.test.mjs test/message-port-carrier.test.mjs test/presentation-resource-host.test.mjs test/pwa-bundle-id.test.mjs test/pwa-bundle-build.test.mjs test/offline-release.test.mjs test/provisioning-bridges.test.mjs test/service-worker-gate.test.mjs",
-    "test": "npm run build:qualification && npm run test:unit && node scripts/run-e2e.mjs all",
-    "test:m16": "npm run build:qualification && npm run test:unit && node scripts/run-e2e.mjs m16",
-    "test:m17": "npm run build:qualification && npm run test:unit && node scripts/run-e2e.mjs m17",
-    "build:bundle": "npm run build -w @loomrealm/fsdb -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm-game/common-controls -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && node scripts/build-bundle.mjs"
+    "build": "npm run build -w @loomrealm-game/common-controls -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && tsc -p ../../examples/pwa-demo && node scripts/build.mjs",
+    "build:qualification": "node ../../scripts/ci/run-capability.mjs build-pwa",
+    "test:unit": "node ../../scripts/ci/run-capability.mjs pwa-unit",
+    "test": "node ../../scripts/ci/run-capability.mjs pwa",
+    "build:bundle": "npm run build -w @loomrealm/fsdb -w @loomrealm/foundation -w @loomrealm/wire -w @loomrealm/shared-state -w @loomrealm/session-events -w @loomrealm/game-package -w @loomrealm/platform-ports -w @loomrealm/runtime-control -w @loomrealm/renderer-control -w @loomrealm/data -w @loomrealm/subsystem -w @loomrealm/renderer -w @loomrealm/main -w @loomrealm/game-launcher-pwa && tsc -p tsconfig.json && node scripts/build-bundle.mjs"
   },
   "dependencies": {
-    "@loomrealm-game/common-controls": "0.1.0-beta.9",
     "@loomrealm/data": "0.1.0-beta.9",
     "@loomrealm/foundation": "0.1.0-beta.9",
     "@loomrealm/fsdb": "0.1.0-beta.9",
@@ -29,6 +27,7 @@
     "@noble/hashes": "2.0.1"
   },
   "devDependencies": {
+    "@loomrealm-game/common-controls": "0.1.0-beta.9",
     "@types/node": "^20.0.0",
     "@loomrealm/desktop": "0.1.0-beta.9",
     "@loomrealm/game-launcher-hostra": "0.1.0-beta.9",

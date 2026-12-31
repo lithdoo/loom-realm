@@ -15,7 +15,7 @@ function harness(overrides = {}) {
   const updates = [];
   const emits = [];
   const sequence = [];
-  let handler;
+  const handlers = new Set();
   const frame = {
     id: "frame",
     params: null,
@@ -46,12 +46,12 @@ function harness(overrides = {}) {
     },
     events: { async subscribe(options, next) {
       if (overrides.listenerFailure) throw overrides.listenerFailure;
-      handler = next;
+      handlers.add(next);
       const listener = {
         options,
         closed: 0,
         closedPromise: new Promise(() => {}),
-        close() { handler = undefined; listener.closed += 1; if (overrides.closeListenerFailure) throw overrides.closeListenerFailure; },
+        close() { handlers.delete(next); listener.closed += 1; if (overrides.closeListenerFailure) throw overrides.closeListenerFailure; },
       };
       listeners.push(listener);
       return { closed: listener.closedPromise, close: listener.close };
@@ -60,7 +60,7 @@ function harness(overrides = {}) {
   return {
     abort, domains, emits, frame, listeners, scope, sequence, updates,
     event(name, data = {}, targetKey = domains[0]?.state.roots[0].key) {
-      handler?.({ channel: "x.loomrealm.web-presentation.event", type: name,
+      for (const handler of handlers) handler({ channel: "x.loomrealm.web-presentation.event", type: name,
         payload: { domainId: "ignored", targetKey, data }, source: { subsystemKey: "form" } });
     },
   };
@@ -88,6 +88,8 @@ test("outer failures are Promise TypeError rejections", async () => {
   await rejectedWithoutSync(h.scope, null, { schema: baseSchema() });
   await rejectedWithoutSync(h.scope, h.frame, null);
   await assert.rejects(openSchemaForm(h.scope, h.frame, { schema: baseSchema(), cancelable: "yes" }), TypeError);
+  await assert.rejects(openSchemaForm(h.scope, h.frame, { schema: baseSchema(), zIndex: Number.MAX_SAFE_INTEGER + 1 }), TypeError);
+  await assert.rejects(openSchemaForm(h.scope, h.frame, { schema: baseSchema(), className: "\ud800" }), TypeError);
   assert.equal(h.domains.length, 0);
   assert.equal(h.listeners.length, 0);
 });
@@ -124,6 +126,7 @@ test("closed schema validation covers field kinds and boundary declarations", as
     ]),
     cancelable: true,
   });
+  await Promise.resolve();
   assert.equal(h.domains[0].state.roots[0].children.length, 4);
   assert.deepEqual(h.domains[0].state.roots[0].children.map((node) => node.key).slice(0, 2), [
     h.domains[0].state.roots[0].key + ":f:0",
@@ -134,40 +137,33 @@ test("closed schema validation covers field kinds and boundary declarations", as
   assert.deepEqual(await pending, { type: "cancelled" });
 });
 
-test("schema accepts 0/128 fields, empty options, byte budget and Unicode boundaries", async () => {
-  for (const fields of [[], Array.from({ length: 128 }, (_, index) => stringField({ key: `f${index}` }))]) {
+test("schema accepts empty and large schemas, empty options and Unicode boundaries", async () => {
+  for (const fields of [[], Array.from({ length: 129 }, (_, index) => stringField({ key: `f${index}` }))]) {
     const h = harness();
     const pending = openSchemaForm(h.scope, h.frame, { schema: baseSchema(fields), cancelable: true });
+    await Promise.resolve();
     h.event("cancel");
     await pending;
   }
-  await assert.rejects(openSchemaForm(harness().scope, harness().frame, {
-    schema: baseSchema(Array.from({ length: 129 }, (_, index) => stringField({ key: `f${index}` }))),
-  }), { code: "SCHEMA_FORM_INVALID_SCHEMA", path: "schema" });
   const emptyOptions = harness();
   const emptyPending = openSchemaForm(emptyOptions.scope, emptyOptions.frame, {
     schema: baseSchema([{ key: "s", kind: "select", label: "", options: [] }]), cancelable: true,
   });
+  await Promise.resolve();
   emptyOptions.event("cancel");
   await emptyPending;
 
   await assert.rejects(openSchemaForm(harness().scope, harness().frame, { schema: baseSchema([stringField({ key: "\ud800" })]) }), {
     code: "SCHEMA_FORM_INVALID_SCHEMA", path: "schema.fields[0].key",
   });
-  await assert.rejects(openSchemaForm(harness().scope, harness().frame, { schema: baseSchema([stringField({ key: "a".repeat(129) })]) }), {
-    code: "SCHEMA_FORM_INVALID_SCHEMA", path: "schema.fields[0].key",
-  });
-
-  const exact = { version: 1, title: "", fields: [] };
-  exact.title = "x".repeat(65_536 - Buffer.byteLength(JSON.stringify(exact)));
-  assert.equal(Buffer.byteLength(JSON.stringify(exact)), 65_536);
+  const exact = { version: 1, title: "x".repeat(65_537), fields: [stringField({ key: "a".repeat(129), localstorageKey: "k".repeat(257) })] };
   const exactHarness = harness();
-  const exactPending = openSchemaForm(exactHarness.scope, exactHarness.frame, { schema: exact, cancelable: true });
+  const exactPending = openSchemaForm(exactHarness.scope, exactHarness.frame, { schema: exact, cancelable: true, className: "theme", zIndex: Number.MIN_SAFE_INTEGER });
+  await Promise.resolve();
+  assert.equal(exactHarness.domains[0].state.zIndex, Number.MIN_SAFE_INTEGER);
+  assert.equal(exactHarness.domains[0].state.roots[0].attrs.class, "theme");
   exactHarness.event("cancel");
   await exactPending;
-  await assert.rejects(openSchemaForm(harness().scope, harness().frame, { schema: { ...exact, title: exact.title + "x" } }), {
-    code: "SCHEMA_FORM_INVALID_SCHEMA", path: "schema",
-  });
 });
 
 test("initial value validation and canonical precedence preserve false, zero and empty string", async () => {
@@ -179,6 +175,7 @@ test("initial value validation and canonical precedence preserve false, zero and
   ]);
   const h = harness();
   const pending = openSchemaForm(h.scope, h.frame, { schema, initialValue: { text: "", n: 0, b: false, s: "" } });
+  await Promise.resolve();
   h.event("submit", { values: { text: "", n: 0, b: false, s: "" } });
   assert.deepEqual(await pending, { type: "submitted", value: { text: "", n: 0, b: false, s: "" } });
 
@@ -188,15 +185,13 @@ test("initial value validation and canonical precedence preserve false, zero and
     assert.equal(failure.domains.length, 0);
   }
   const initial = { text: "" };
-  initial.text = "x".repeat(65_536 - Buffer.byteLength(JSON.stringify(initial)));
+  initial.text = "x".repeat(65_537);
   const boundarySchema = baseSchema([stringField()]);
   const boundary = harness();
   const open = openSchemaForm(boundary.scope, boundary.frame, { schema: boundarySchema, initialValue: initial, cancelable: true });
+  await Promise.resolve();
   boundary.event("cancel");
   await open;
-  await assert.rejects(openSchemaForm(harness().scope, harness().frame, { schema: boundarySchema, initialValue: { text: initial.text + "x" } }), {
-    code: "SCHEMA_FORM_INVALID_INITIAL_VALUE", path: "initialValue",
-  });
 });
 
 test("prototype-like field keys remain own data properties through validation and submission", async () => {
@@ -222,6 +217,7 @@ test("prototype-like field keys remain own data properties through validation an
     schema,
     initialValue: ownValues(["initial-constructor", "initial-toString", "initial-proto"]),
   });
+  await Promise.resolve();
   const initialFields = h.domains[0].state.roots[0].children.map((node) => node.data);
   assert.deepEqual(initialFields.map((data) => data.value), ["initial-constructor", "initial-toString", "initial-proto"]);
   assert.ok(initialFields.every((data) => !Object.hasOwn(data, "error")), "prototype properties must not become phantom errors");
@@ -262,6 +258,7 @@ test("required is interaction-only and built-in text/precedence are exact", asyn
   ]);
   const h = harness();
   const pending = openSchemaForm(h.scope, h.frame, { schema, cancelable: true });
+  await Promise.resolve();
   h.event("change", { values: { text: "", n: null, s: null } });
   const data = h.updates.at(-1).nodes.map((node) => node.data.set);
   assert.equal(data[0].error, "Required");
@@ -290,6 +287,7 @@ test("validators compile and execute synchronously with detached frozen snapshot
   };
   const h = harness();
   const pending = openSchemaForm(h.scope, h.frame, { schema, cancelable: true });
+  await Promise.resolve();
   h.event("change", { values: { text: "", other: "ok" } });
   const latest = h.updates.at(-1).nodes.map((node) => node.data.set);
   assert.equal(latest[0].value, "");
@@ -301,7 +299,7 @@ test("validators compile and execute synchronously with detached frozen snapshot
   assert.equal(h.listeners[0].closed, 1);
 });
 
-test("validator result shape and error-map byte budget fail closed", async () => {
+test("validator checks the result shape but does not cap messages", async () => {
   const invalidSources = [
     `() => "error"`, `() => false`, `() => []`, `() => ({ text: 1 })`,
     `() => ({ unknown: "bad" })`, `() => ({ text: "" })`,
@@ -311,56 +309,94 @@ test("validator result shape and error-map byte budget fail closed", async () =>
   for (const source of invalidSources) {
     const h = harness();
     const pending = openSchemaForm(h.scope, h.frame, { schema: { ...baseSchema([stringField()]), validateOnSubmit: source } });
+    await Promise.resolve();
     h.event("submit", { values: { text: "x" } });
     await assert.rejects(pending, { code: "SCHEMA_FORM_INVALID_VALIDATOR_RESULT" });
   }
-  const empty = { text: "" };
-  const exactLength = 65_536 - Buffer.byteLength(JSON.stringify(empty));
+  const exactLength = 65_537;
   const pass = harness();
   const passPending = openSchemaForm(pass.scope, pass.frame, {
     schema: { ...baseSchema([stringField()]), validateOnSubmit: `() => ({ text: "x".repeat(${exactLength}) })` },
     cancelable: true,
   });
+  await Promise.resolve();
   pass.event("submit", { values: { text: "x" } });
   assert.equal(pass.updates.at(-1).nodes[0].data.set.error.length, exactLength);
   pass.event("cancel");
   await passPending;
-  const over = harness();
-  const overPending = openSchemaForm(over.scope, over.frame, {
-    schema: { ...baseSchema([stringField()]), validateOnSubmit: `() => ({ text: "x".repeat(${exactLength + 1}) })` },
-  });
-  over.event("submit", { values: { text: "x" } });
-  await assert.rejects(overPending, { code: "SCHEMA_FORM_INVALID_VALIDATOR_RESULT" });
 });
 
-test("one active form, cancel, abort, cleanup failures and registration release", async () => {
+test("concurrent forms on one Frame isolate events, cleanup failures and abort", async () => {
   const h = harness({ closeDomainFailure: new Error("domain cleanup"), closeListenerFailure: new Error("listener cleanup") });
   const first = openSchemaForm(h.scope, h.frame, { schema: baseSchema(), cancelable: true });
-  await assert.rejects(openSchemaForm(h.scope, h.frame, { schema: baseSchema(), validateOnSubmit: "(" }), {
-    code: "SCHEMA_FORM_ALREADY_OPEN", path: undefined,
-  });
+  const second = openSchemaForm(h.scope, h.frame, { schema: baseSchema([stringField()]), cancelable: true });
+  await Promise.resolve();
+  const [a, b] = h.domains.map((domain) => domain.state.roots[0].key);
+  assert.notEqual(a, b);
   h.event("cancel");
   assert.deepEqual(await first, { type: "cancelled" });
+  h.event("cancel", {}, a);
+  assert.equal(h.listeners[1].closed, 0);
+  h.event("submit", { values: { text: "ok" } }, b);
+  assert.deepEqual(await second, { type: "submitted", value: { text: "ok" } });
   const reopened = openSchemaForm(h.scope, h.frame, { schema: baseSchema(), cancelable: true });
+  const sibling = openSchemaForm(h.scope, h.frame, { schema: baseSchema() });
+  await Promise.resolve();
   h.abort.abort();
-  await assert.rejects(reopened, { name: "AbortError" });
-  assert.equal(h.domains.at(-1).closed, 1);
-  assert.equal(h.listeners.at(-1).closed, 1);
+  await Promise.all([reopened, sibling].map((op) => assert.rejects(op, { name: "AbortError" })));
+  assert.deepEqual(h.domains.map((d) => d.closed), [1, 1, 1, 1]);
+  assert.deepEqual(h.listeners.map((s) => s.closed), [1, 1, 1, 1]);
+});
+
+test("abort during subscription rejects immediately and prevents late form creation", async () => {
+  for (const stop of ["frame", "scope"]) {
+    const h = harness();
+    const scopeAbort = new AbortController();
+    h.scope.signal = scopeAbort.signal;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const subscribe = h.scope.events.subscribe;
+    h.scope.events.subscribe = async (...args) => {
+      await gate;
+      return subscribe(...args);
+    };
+    const pending = openSchemaForm(h.scope, h.frame, { schema: baseSchema() });
+    (stop === "frame" ? h.abort : scopeAbort).abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(h.domains.length, 0);
+    assert.equal(h.listeners[0].closed, 1);
+  }
+});
+
+test("an empty form can change and submit without publishing an empty patch", async () => {
+  const h = harness({ updateFailure: new Error("empty patch") });
+  const pending = openSchemaForm(h.scope, h.frame, { schema: baseSchema() });
+  await Promise.resolve();
+  h.event("change", { values: {} });
+  assert.equal(h.updates.length, 0);
+  h.event("submit", { values: {} });
+  assert.deepEqual(await pending, { type: "submitted", value: {} });
 });
 
 test("resource creation failure cleans partial state and allows reopen", async () => {
   const failure = new Error("listener creation");
   const h = harness({ listenerFailure: failure });
   await assert.rejects(openSchemaForm(h.scope, h.frame, { schema: baseSchema() }), failure);
-  assert.equal(h.domains[0].closed, 1);
+  assert.equal(h.domains.length, 0);
+  const broken = harness({ renderFailure: failure });
+  await assert.rejects(openSchemaForm(broken.scope, h.frame, { schema: baseSchema() }), failure);
+  assert.equal(broken.listeners[0].closed, 1);
   const good = harness();
   good.frame = h.frame;
   const pending = openSchemaForm(good.scope, h.frame, { schema: baseSchema(), cancelable: true });
+  await Promise.resolve();
   good.event("cancel");
   await pending;
 });
 
-test("malformed snapshots, wrong targets and over-limit events cause zero mutation", async () => {
+test("malformed snapshots and wrong targets fail, large valid events pass", async () => {
   const schema = baseSchema([
     stringField(),
     { key: "n", kind: "number", label: "N" },
@@ -369,6 +405,7 @@ test("malformed snapshots, wrong targets and over-limit events cause zero mutati
   ]);
   const h = harness();
   const pending = openSchemaForm(h.scope, h.frame, { schema, cancelable: true });
+  await Promise.resolve();
   for (const [data, target] of [
     [{ values: { text: "x", n: null, b: false } }],
     [{ values: { text: "x", n: null, b: false, s: null, extra: 1 } }],
@@ -384,7 +421,7 @@ test("malformed snapshots, wrong targets and over-limit events cause zero mutati
   h.event("change", exact);
   assert.equal(h.updates.length, 1);
   h.event("change", { values: { ...exact.values, text: exact.values.text + "x" } });
-  assert.equal(h.updates.length, 1);
+  assert.equal(h.updates.length, 2);
   h.event("cancel");
   await pending;
 });
@@ -397,8 +434,9 @@ test("Submit is independent from Change and projection removes unset values", as
   ]);
   const h = harness();
   const pending = openSchemaForm(h.scope, h.frame, { schema });
+  await Promise.resolve();
   const initial = h.domains[0].state;
-  assert.equal(initial.zIndex, 2_147_483_647);
+  assert.equal(initial.zIndex, 0);
   assert.equal(initial.roots[0].children[0].data.value, "");
   assert.equal(initial.roots[0].children[2].data.value, false);
   assert.equal(Object.hasOwn(initial.roots[0].children[3].data, "value"), false);
@@ -418,7 +456,6 @@ test("V1 accepts localstorageKey and onSubmit while rejecting invalid declaratio
   for (const [field, path] of [
     [stringField({ localstorageKey: "" }), "schema.fields[0].localstorageKey"],
     [stringField({ localstorageKey: 1 }), "schema.fields[0].localstorageKey"],
-    [stringField({ localstorageKey: "x".repeat(257) }), "schema.fields[0].localstorageKey"],
   ]) {
     await assert.rejects(openSchemaForm(harness().scope, harness().frame, {
       schema: baseSchema([field]),
@@ -446,6 +483,7 @@ test("V1 accepts localstorageKey and onSubmit while rejecting invalid declaratio
     cancelable: true,
     onSubmit() {},
   });
+  await Promise.resolve();
   const root = h.domains[0].state.roots[0];
   assert.deepEqual(root.data, { cancelable: true, fieldCount: 4, restorePending: true });
   assert.deepEqual(root.children.map((node) => ({
@@ -472,6 +510,7 @@ test("caller-controlled sync close is the only success settlement and freezes it
       control.close();
     },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "submitted" } });
   assert.deepEqual(await pending, { type: "submitted", value: { text: "submitted" } });
   assert.equal(observed.text, "submitted");
@@ -487,6 +526,7 @@ test("normal callback return keeps the form open and releases the attempt", asyn
       if (calls === 2) control.close();
     },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "first" } });
   assert.equal(calls, 1);
   assert.equal(h.domains[0].closed, 0);
@@ -512,6 +552,7 @@ test("caller-controlled Submit projects its snapshot before transient business f
       control.sendValidateError([{ field: "text", errorMsg: "Business error" }]);
     },
   });
+  await Promise.resolve();
 
   assert.equal(h.domains[0].state.roots[0].children[0].data.value, "old");
   h.event("submit", { values: { text: "" } });
@@ -546,6 +587,7 @@ test("caller-controlled direct Submit coherently projects restorePending and acc
       return gate;
     },
   });
+  await Promise.resolve();
 
   assert.equal(h.domains[0].state.roots[0].data.restorePending, true);
   h.event("submit", { values: { text: "Alice" } });
@@ -575,6 +617,7 @@ test("loading gates input, cancelLoading preserves the lock, and close returns t
       control.close();
     },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "snapshot" } });
   assert.deepEqual(h.updates.at(-1), {
     nodes: [{ key: h.domains[0].state.roots[0].key, attrs: { set: { loading: "true" } } }],
@@ -606,6 +649,7 @@ test("callback resolution auto-clears loading; rejection rejects unless close wo
     cancelable: true,
     onSubmit(_value, control) { control.setLoading(); return gate; },
   });
+  await Promise.resolve();
   auto.event("submit", { values: { text: "x" } });
   release();
   await Promise.resolve();
@@ -619,6 +663,7 @@ test("callback resolution auto-clears loading; rejection rejects unless close wo
   const rejectedPending = openSchemaForm(rejected.scope, rejected.frame, {
     schema: baseSchema([stringField()]), onSubmit: () => Promise.reject(failure),
   });
+  await Promise.resolve();
   rejected.event("submit", { values: { text: "x" } });
   await assert.rejects(rejectedPending, failure);
 
@@ -630,6 +675,7 @@ test("callback resolution auto-clears loading; rejection rejects unless close wo
       return Promise.reject(new Error("late rejection"));
     },
   });
+  await Promise.resolve();
   won.event("submit", { values: { text: "winner" } });
   assert.deepEqual(await wonPending, { type: "submitted", value: { text: "winner" } });
   await Promise.resolve();
@@ -643,6 +689,7 @@ test("Frame abort terminates immediately while loading and makes every control s
     schema: baseSchema([stringField()]),
     onSubmit(_value, current) { control = current; current.setLoading(); return never; },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "x" } });
   h.abort.abort();
   await assert.rejects(pending, { name: "AbortError" });
@@ -666,6 +713,7 @@ test("non-loading user cancel settles immediately and invalidates an active call
       return new Promise(() => {});
     },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "x" } });
   h.event("cancel");
   assert.deepEqual(await pending, { type: "cancelled" });
@@ -689,7 +737,6 @@ test("sendValidateError validates current calls atomically, emits partial errors
         [{ field: "missing", errorMsg: "bad" }],
         [{ field: "text", errorMsg: "" }],
         [{ field: "text", errorMsg: "a" }, { field: "text", errorMsg: "b" }],
-        [{ field: "text", errorMsg: "x".repeat(131_072) }],
       ]) assert.throws(() => control.sendValidateError(errors), TypeError);
       assert.equal(h.emits.length, 0);
       control.sendValidateError([]);
@@ -697,6 +744,7 @@ test("sendValidateError validates current calls atomically, emits partial errors
       control.sendValidateError([{ field: "other", errorMsg: "Business error" }]);
     },
   });
+  await Promise.resolve();
   h.event("submit", { values: { text: "x", other: "y" } });
   assert.deepEqual(h.emits, [{
     targetKey: h.domains[0].state.roots[0].key,
@@ -709,6 +757,20 @@ test("sendValidateError validates current calls atomically, emits partial errors
   await pending;
 });
 
+test("large external messages reach the form without truncation", async () => {
+  const h = harness();
+  const errorMsg = "x".repeat(131_073);
+  const pending = openSchemaForm(h.scope, h.frame, {
+    schema: baseSchema([stringField()]), cancelable: true,
+    onSubmit(_, control) { control.sendValidateError([{ field: "text", errorMsg }]); },
+  });
+  await Promise.resolve();
+  h.event("submit", { values: { text: "value" } });
+  assert.equal(h.emits[0].data.errors[0].errorMsg, errorMsg);
+  h.event("cancel");
+  await pending;
+});
+
 test("restore is Session-owned, one-shot, validated, and projects pending=false", async () => {
   const schema = {
     ...baseSchema([stringField({ default: "valid-default", minLength: 9, localstorageKey: "draft.text" })]),
@@ -716,6 +778,7 @@ test("restore is Session-owned, one-shot, validated, and projects pending=false"
   };
   const malformed = harness();
   const malformedPending = openSchemaForm(malformed.scope, malformed.frame, { schema, cancelable: true });
+  await Promise.resolve();
   malformed.event("restore", { values: { text: null } });
   assert.equal(malformed.updates.length, 0);
   malformed.event("restore", { values: { text: "valid-default" } });
@@ -730,6 +793,7 @@ test("restore is Session-owned, one-shot, validated, and projects pending=false"
 
   const changed = harness();
   const changedPending = openSchemaForm(changed.scope, changed.frame, { schema, cancelable: true });
+  await Promise.resolve();
   changed.event("restore", { values: { text: "restored" } });
   assert.equal(changed.updates.at(-1).nodes[0].data.set.restorePending, false);
   assert.equal(changed.updates.at(-1).nodes[1].data.set.value, "restored");
@@ -742,6 +806,7 @@ test("ordinary change and submit consume pending restore, with no useless update
   const schema = baseSchema([stringField({ localstorageKey: "draft.text" })]);
   const change = harness();
   const changePending = openSchemaForm(change.scope, change.frame, { schema, cancelable: true });
+  await Promise.resolve();
   change.event("change", { values: { text: "user" } });
   assert.equal(change.updates.at(-1).nodes[0].data.set.restorePending, false);
   change.event("cancel");
@@ -749,6 +814,7 @@ test("ordinary change and submit consume pending restore, with no useless update
 
   const submit = harness();
   const submitPending = openSchemaForm(submit.scope, submit.frame, { schema });
+  await Promise.resolve();
   submit.event("submit", { values: { text: "submitted" } });
   assert.deepEqual(await submitPending, { type: "submitted", value: { text: "submitted" } });
   assert.equal(submit.updates.length, 0);

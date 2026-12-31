@@ -19,7 +19,7 @@ export async function connectSubsystemRuntimeControl(
     throw new TypeError("Invalid options");
   validateInfrastructure(options.carrier, options.scheduler);
   deadline(options.helloDeadlineMs, "helloDeadlineMs");
-  deadline(options.frameDeadlineMs, "frameDeadlineMs", true);
+  deadline(options.frameDeadlineMs, "frameDeadlineMs");
   const helloParams = hello(options.hello);
   const h = options.handlers;
   if (h === null || typeof h !== "object")

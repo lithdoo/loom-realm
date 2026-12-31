@@ -8,6 +8,8 @@
 >
 > 设计与验证条件：[PWA 离线冷启动设计与复核](../20-modules/pwa-host/offline-cold-start.md)
 
+> 后续内部版本的安装格式、更新选择和产品职责的变更见 [ADR 0041](./0041-framework-product-responsibilities.md)。
+
 ## 为什么需要决策
 
 已安装产品的 Content 和业务模块可以从本地读取，但全新文档必须先取得首页、外壳脚本和启动身份。断网会在到达 Launcher 之前切断这条路径。真实消费方在通用构建后还会替换首页和入口。游戏内容、产品外壳和控制当前文档的 Service Worker（SW）可以各自处于不同发布版本。

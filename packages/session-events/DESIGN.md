@@ -1,7 +1,7 @@
 # Session Events implementation
 
 This package realizes the normative Session Events v1 contract. It owns the
-Session-scoped hub, validation and limits, replaceable Runtime client, bounded
+Session-scoped hub, identity and JSON validation, replaceable Runtime client, bounded
 serial subscription delivery, remote carrier protocol, and MessagePort
 adapter. Business truth remains outside the hub; platform packages only bind
 the logical capability to their frozen physical carriers.

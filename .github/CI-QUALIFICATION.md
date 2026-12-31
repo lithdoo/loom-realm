@@ -8,7 +8,7 @@ Repository CI is impact-driven. Milestone workflow sequencing is retired.
 
 - Linux / Node 24: canonical package regression, contract regression, affected content checks, publishable-surface packing, CI architecture self-test.
 - Node 20 compatibility: one aggregate compatibility lane instead of a Node 20 matrix on every package workflow.
-- Browser / Node 24: Web Presentation, Map/RPGMap, Schema Form, PWA and Battle browser qualification share one repository-pinned Chromium installation. Battle changes always require this lane.
+- Browser / Node 24 covers Web Presentation, common controls, RPG dialogue, schema forms, and PWA with one repository-pinned Chromium installation.
 - Desktop / frozen Hostra: only changes that can affect the Desktop product run the frozen Hostra/Electron product gate.
 - Windows / Node 24: only platform-sensitive changes run Windows authority/launcher checks.
 - Documentation: only documentation and documentation-input changes validate/build the site.
@@ -16,22 +16,21 @@ Repository CI is impact-driven. Milestone workflow sequencing is retired.
 
 The impact resolver is `scripts/ci/impact.mjs`. Unknown non-document paths fail closed to all code capabilities. Global CI/dependency inputs also fan out to all code capabilities.
 
-Battle's browser E2E runs only in the Browser lane, with `LOOMREALM_CHROMIUM_PATH` pinned to Playwright's repository-installed Chromium. Its known asynchronous first-paint race gets one controlled retry; a repeated failure still fails the lane and therefore the summary.
+Each job passes all selected scopes to one test planner. It resolves internal dependencies, deduplicates workspace builds and test files, and preserves an independent browser context per scenario. The Linux pack job reuses its clean release build. Windows keeps the real packed Hostra smoke test.
 
 ## Full qualification
 
 `.github/workflows/full-qualification.yml` is manual and preserves the expensive evidence that should not execute on every change:
 
-- Linux Node 20 and 24 full capability qualification, including Battle browser qualification on repository-pinned Chromium.
+- Linux Node 20 and 24 run all test trees, including stability cases and browser qualification, except for the dedicated Hostra checkout check.
 - Windows Node 20 and 24 platform-sensitive qualification.
-- frozen Hostra Desktop full profile on Node 24.
-- optional pinned official Essentials v21.1 exact-local qualification.
+- Node 24 runs the desktop suite and the pinned Hostra checkout check under Xvfb.
 
 Full qualification remains subject to `doc/30-development/qualification.md` subject/staleness rules. A green workflow is evidence, not an automatic migration of historical qualification to a new behavior or qualification-input subject.
 
-## Legacy command aliases
+## Local execution
 
-Historical `test:mXX` package scripts and some historical test filenames remain temporarily as compatibility/local command aliases. Current workflows do not use recursive milestone closure scripts. New CI work must use capability names and must not introduce a new milestone workflow chain.
+Use `npm test` for local changes, `npm run test:regression` for all local tests, or `npm run test:scope -- pwa controls --plan` to inspect the resolved files and builds. See [the test strategy](../doc/30-development/testing.md) for the complete scope list. Milestone filenames remain useful as references to historical contracts.
 
 ## CI maintenance rules
 

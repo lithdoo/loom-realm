@@ -1,9 +1,6 @@
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { RendererDataBinding } from "@loomrealm/platform-ports";
 import { connectBrowserDataCarrier } from "./browser-websocket-carrier.js";
-import type { DataBufferPolicy } from "./data-websocket.js";
-
-const BROWSER_DATA_BUFFER_POLICY: DataBufferPolicy = Object.freeze({ maxMessages: 64, maxBytes: 1_048_576 });
 
 interface Tuple { readonly subsystemKey: string; readonly generation: number; readonly dataProfile: string }
 interface PortLike {
@@ -33,7 +30,6 @@ interface Slot { prepared: Prepared | null; current: (Prepared & { delivered: bo
 export function createWindowRendererDataBinding(
   port: PortLike,
   NativeWebSocket: typeof WebSocket,
-  policy: DataBufferPolicy = BROWSER_DATA_BUFFER_POLICY,
 ): RendererDataBinding {
   const slots = new Map<string, Slot>();
   const preparing = new Map<string, AbortController>();
@@ -73,7 +69,7 @@ export function createWindowRendererDataBinding(
       if (typeof value.endpoint !== "string" || currentSlot.prepared !== null || preparing.has(value.candidateId) || closed) { port.postMessage({ type: "prepared", candidateId: value.candidateId, ok: false }); return; }
       const controller = new AbortController();
       preparing.set(value.candidateId, controller);
-      void connectBrowserDataCarrier(value.endpoint, controller.signal, policy, NativeWebSocket).then((carrier) => {
+      void connectBrowserDataCarrier(value.endpoint, controller.signal, NativeWebSocket).then((carrier) => {
         preparing.delete(value.candidateId as string);
         if (closed || controller.signal.aborted || currentSlot.prepared !== null) { void carrier.close(); if (!closed && !controller.signal.aborted) port.postMessage({ type: "prepared", candidateId: value.candidateId, ok: false }); return; }
         const prepared: Prepared = Object.freeze({ candidateId: value.candidateId as string, carrier, ...tuple });

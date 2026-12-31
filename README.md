@@ -25,4 +25,6 @@ npm run docs:check
 npm run docs:build
 ```
 
-产品测试与 requalification 入口见[测试](./doc/30-development/testing.md)和[资格规则](./doc/30-development/qualification.md)。实际 PASS 只对被测 subject/HEAD 有效，不能继承历史成功记录。
+## 测试
+
+`npm test` 根据本地改动选择测试。要同时验证多个模块，可运行 `npm run test:scope -- shared-state session-events`。全量回归使用 `npm run test:regression`。浏览器与固定 Hostra 基线的准备方法见[测试策略](./doc/30-development/testing.md)。测试结果的适用范围见[资格规则](./doc/30-development/qualification.md)。

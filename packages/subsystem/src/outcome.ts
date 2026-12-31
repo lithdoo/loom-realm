@@ -1,7 +1,7 @@
-import { assertJsonValue, utf8ByteLength, type JsonValue } from "@loomrealm/wire";
+import { assertJsonValue, type JsonValue } from "@loomrealm/wire";
 import type { FrameFailure, FrameOutcome } from "./model.js";
 
-const FRAME_FAILURE_CODE = /^[A-Za-z][A-Za-z0-9._:-]{0,127}$/;
+const FRAME_FAILURE_CODE = /^[A-Za-z][A-Za-z0-9._:-]*$/;
 
 function validateFailure(error: FrameFailure): FrameFailure {
   if (error === null || typeof error !== "object" || Array.isArray(error)) {
@@ -16,7 +16,7 @@ function validateFailure(error: FrameFailure): FrameFailure {
   }
   if (
     error.message !== undefined &&
-    (typeof error.message !== "string" || utf8ByteLength(error.message) > 4096)
+    typeof error.message !== "string"
   ) {
     throw new TypeError("Invalid Frame failure message");
   }

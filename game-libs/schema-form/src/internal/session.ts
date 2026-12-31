@@ -16,13 +16,13 @@ import type {
   SchemaFormV1,
   SchemaFormValueV1,
 } from "../model.js";
-import { SchemaFormError } from "../model.js";
 import {
   builtInErrors,
   canonicalInitial,
   compileValidators,
   isEmptyData,
   ownDataObject,
+  unicodeScalarString,
   runValidator,
   validateEventData,
   validateExternalValidationErrors,
@@ -32,11 +32,6 @@ import {
   type CompiledValidators,
 } from "./validation.js";
 
-const activeForms = new WeakMap<Frame, Session>();
-const THEME_CLASSES =
-  "wa-theme-default wa-palette-default wa-brand-blue wa-neutral-gray " +
-  "wa-success-green wa-warning-yellow wa-danger-red";
-const SCHEMA_FORM_Z_INDEX = 2_147_483_647;
 const WEB_PRESENTATION_EVENT_CHANNEL = "x.loomrealm.web-presentation.event";
 let nextFormSerial = 1;
 
@@ -59,7 +54,11 @@ function validateOuter(scope: unknown, frame: unknown, request: unknown): assert
   if (request === null || typeof request !== "object" || Array.isArray(request)) {
     throw new TypeError("Invalid SchemaFormRequestV1");
   }
-  const cancelable = (request as { cancelable?: unknown }).cancelable;
+  const { cancelable, zIndex, className } = request as SchemaFormRequestV1;
+  if (zIndex !== undefined && !Number.isSafeInteger(zIndex)) {
+    throw new TypeError("Invalid zIndex");
+  }
+  if (className !== undefined && !unicodeScalarString(className)) throw new TypeError("Invalid className");
   if (cancelable !== undefined && typeof cancelable !== "boolean") throw new TypeError("Invalid cancelable");
   const onSubmit = (request as { onSubmit?: unknown }).onSubmit;
   if (onSubmit !== undefined && typeof onSubmit !== "function") throw new TypeError("Invalid onSubmit");
@@ -134,11 +133,11 @@ function initialState(
   serial: number,
 ): RenderDomainState {
   return {
-    zIndex: SCHEMA_FORM_Z_INDEX,
+    zIndex: request.zIndex ?? 0,
     roots: [{
       key: `sf:${serial}`,
       tag: "lr-schema-form",
-      attrs: { class: THEME_CLASSES },
+      attrs: request.className === undefined ? {} : { class: request.className },
       data: {
         ...(schema.title === undefined ? {} : { title: schema.title }),
         ...(schema.description === undefined ? {} : { description: schema.description }),
@@ -219,14 +218,19 @@ class Session {
 
   private async initialize(): Promise<void> {
     try {
-      this.domain = this.scope.createRenderDomain(this.state);
-      this.subscription = await this.scope.events.subscribe(
+      this.frame.signal.addEventListener("abort", this.abort, { once: true });
+      this.scope.signal?.addEventListener("abort", this.abort, { once: true });
+      if (this.frame.signal.aborted || this.scope.signal?.aborted) return this.abort();
+      // A mounted form may send its one-shot draft restore immediately.
+      const subscription = await this.scope.events.subscribe(
         [WEB_PRESENTATION_EVENT_CHANNEL],
         (event: SessionEvent) => this.receive(event),
       );
-      if (this.settled) { this.subscription.close(); return; }
-      this.frame.signal.addEventListener("abort", this.abort, { once: true });
-      if (this.frame.signal.aborted) this.abort();
+      if (this.settled) { subscription.close(); return; }
+      this.subscription = subscription;
+      const domain = this.scope.createRenderDomain(this.state);
+      if (this.settled) { domain.close(); return; }
+      this.domain = domain;
     } catch (cause) {
       this.finishReject(cause);
     }
@@ -317,8 +321,8 @@ class Session {
 
   private refresh(fields: boolean, root: boolean): void {
     const optional = ["description", "error", "placeholder", "minLength", "maxLength", "min", "max", "value"];
-    const nextRender = this.schema.fields.map((field, index) =>
-      fieldRenderData(field, this.canonical, this.errors, this.restoreAllowed[index]));
+    const nextRender = fields ? this.schema.fields.map((field, index) =>
+      fieldRenderData(field, this.canonical, this.errors, this.restoreAllowed[index])) : this.fieldRender;
     const nodes = [];
     if (root) {
       nodes.push({
@@ -327,22 +331,20 @@ class Session {
       });
     }
     if (fields) {
-      nodes.push(...nextRender.map((renderData, index) => {
+      nextRender.forEach((renderData, index) => {
         const data = renderData as unknown as Record<string, unknown>;
         const previous = this.fieldRender[index] as unknown as Record<string, unknown>;
         const remove = optional.filter((key) => Object.hasOwn(previous, key) && !Object.hasOwn(data, key));
-        return {
+        nodes.push({
           key: `sf:${this.serial}:f:${index}`,
           data: {
             set: data as never,
             ...(remove.length === 0 ? {} : { remove }),
           },
-        };
-      }));
+        });
+      });
     }
-    this.domain?.update({
-      nodes,
-    });
+    if (nodes.length) this.domain?.update({ nodes });
     if (fields) this.fieldRender = nextRender;
   }
 
@@ -431,7 +433,7 @@ class Session {
       () => this.subscription?.close(),
       () => this.domain?.close(),
       () => this.frame.signal.removeEventListener("abort", this.abort),
-      () => { if (activeForms.get(this.frame) === this) activeForms.delete(this.frame); },
+      () => this.scope.signal?.removeEventListener("abort", this.abort),
     ];
     for (const operation of operations) {
       try { operation(); } catch { /* best-effort cleanup */ }
@@ -463,9 +465,6 @@ export async function openSchemaForm(
   validateOuter(scope, frame, request);
   const schema = validateSchema((request as SchemaFormRequestV1).schema);
   const initial = validateInitialValue(request.initialValue, schema);
-  if (activeForms.has(frame)) {
-    throw new SchemaFormError("SCHEMA_FORM_ALREADY_OPEN");
-  }
   const validators = compileValidators(schema);
   const serial = allocateSerial();
   const canonical = canonicalInitial(schema, initial);
@@ -476,6 +475,5 @@ export async function openSchemaForm(
   const session = new Session(
     scope, frame, request, schema, canonical, validators, restoreAllowed, restorePending, serial, state,
   );
-  activeForms.set(frame, session);
   return session.start();
 }

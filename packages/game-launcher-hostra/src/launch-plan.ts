@@ -72,8 +72,8 @@ export function freezeRunnerPolicy(policy: HostraRunnerPolicy): HostraRunnerPoli
     policy === null ||
     typeof policy !== "object" ||
     !boundedInteger(policy.helloDeadlineMs, 1, 2_147_483_647) ||
-    !boundedInteger(policy.frameDeadlineMs, 1_000, 300_000) ||
-    !boundedInteger(policy.terminalCleanupDeadlineMs, 1, 300_000) ||
+    !boundedInteger(policy.frameDeadlineMs, 1, 2_147_483_647) ||
+    !boundedInteger(policy.terminalCleanupDeadlineMs, 1, 2_147_483_647) ||
     !boundedInteger(policy.terminationGraceMs, 1, 2_147_483_647)
   ) {
     throw new TypeError("Invalid Hostra Runner policy");

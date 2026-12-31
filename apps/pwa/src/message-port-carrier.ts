@@ -1,7 +1,13 @@
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { CarrierClosed, MessageCarrier } from "@loomrealm/foundation";
 import { FifoQueue } from "./fifo-queue.js";
 
 const CLOSE = "\u001eloomrealm.pwa.port.close/1";
+
+// Data has no protocol-level framing. Apply it once at both physical endpoints.
+export function createDataPortCarrier(port: MessagePort): MessageCarrier {
+  return createFramedCarrier(createMessagePortCarrier(port));
+}
 
 export function createMessagePortCarrier(port: MessagePort): MessageCarrier {
   if (port === null || typeof port !== "object" || typeof port.postMessage !== "function") throw new TypeError("Invalid MessagePort");
@@ -15,6 +21,7 @@ export function createMessagePortCarrier(port: MessagePort): MessageCarrier {
     terminal = Object.freeze(fact);
     port.removeEventListener("message", onMessage);
     port.removeEventListener("messageerror", onError);
+    port.removeEventListener("close", onClose);
     for (;;) {
       const waiter = waiters.dequeue();
       if (waiter === undefined) break;
@@ -34,6 +41,8 @@ export function createMessagePortCarrier(port: MessagePort): MessageCarrier {
     if (waiter) waiter({ done: false, value: event.data }); else queue.enqueue(event.data);
   };
   const onError = (event: MessageEvent<unknown>) => finish({ kind: "lost", cause: event });
+  const onClose = () => finish({ kind: "lost", cause: new Error("MessagePort disconnected") });
+  port.addEventListener("close", onClose);
   port.addEventListener("message", onMessage);
   port.addEventListener("messageerror", onError);
   port.start();

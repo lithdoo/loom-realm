@@ -13,7 +13,7 @@
 const dialogue = new RPGDialogue(scope, frame, {
   // optional；默认 false
   cancelable: false,
-  // optional；默认 2_147_483_646，由业务决定相对 stacking
+  // optional；默认 0，由业务决定相对 stacking
   zIndex: 100,
 });
 
@@ -53,7 +53,9 @@ dialogue.close();
 
 Conversation、Character 与 Choice 是并列且解耦的业务/presentation input：Conversation 的 `speakerName` 只是显示文本，不引用 Character；Character 可以独立存在或完全为空；Choice 只表达当前可选项。
 
-`cancelable` 默认 `false`；`zIndex` 默认 `2_147_483_646`，业务可在构造时传任意合法 int32，并在实例 lifetime 内保持固定；`openConversation()` 的 operation/preflight/lifecycle failure 通过 returned Promise rejection 暴露；History 等同步 API 的非法调用保持同步 throw semantics。
+产品决定文本长度、数据规模和历史条数。库保留标识非空与唯一性、Unicode、普通 JSON 数据和可提交选择校验。文本、历史和数据不再经过额外容量预算。
+
+`cancelable` 默认 `false`；`zIndex` 默认 `0`，业务可在构造时传任意 JavaScript 安全整数，并在实例 lifetime 内保持固定；`openConversation()` 的 operation/preflight/lifecycle failure 通过 returned Promise rejection 暴露；History 等同步 API 的非法调用保持同步 throw semantics。
 
 ## Authority 边界
 

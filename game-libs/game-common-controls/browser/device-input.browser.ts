@@ -1,6 +1,5 @@
 import { DEFAULT_SWAPS, remapPublication, remapState, type ButtonSwaps } from "../src/controls-remap.js";
 import { loadSwaps, saveSwaps } from "./controls-preferences.js";
-import { ControlsSettings } from "./controls-settings.js";
 import type { ControlsPublication } from "../src/controls-machine.js";
 import {
   CONTROLS_STATE_REFRESH_MS, DEVICE_STATE_REFRESH_MS, EMPTY_CONTROLS_STATE_V1, isNonEmptyDeviceState,
@@ -21,7 +20,7 @@ interface PresentationContext {
 }
 
 const owners = new WeakMap<Window, Map<string, HTMLElement>>();
-const SELECT_HOLD_MS = 800;
+
 
 abstract class DeviceInputElement extends HTMLElement {
   private context?: PresentationContext;
@@ -107,17 +106,23 @@ class GameGamepadInputElement extends DeviceInputElement {
   protected source(target: Window): DeviceInputSource { return createGamepadInputSource(target); }
 }
 
-class GameControlsInputElement extends HTMLElement {
+interface ControlsAttachment {
+  state(payload: ControlsStatePayloadV1): void;
+  destroy(): void;
+}
+
+export class GameControlsInputElement extends HTMLElement {
+  // Optional product scripts register their adapter before mounting an input.
+  static attach?: (input: GameControlsInputElement) => ControlsAttachment;
+  static observedAttributes = ["preferences-key"];
   private context?: PresentationContext;
   private stopSource?: () => void;
   private refreshTimer?: ReturnType<typeof setInterval>;
   private refreshPayload?: ControlsStatePayloadV1;
-  private selectTimer?: ReturnType<typeof setTimeout>;
-  private selectDown = false;
-  private selectTriggered = false;
-  private settings?: ControlsSettings;
+  private attachment?: ControlsAttachment;
   private swaps = DEFAULT_SWAPS;
   private storageFailed = false;
+  private preferenceKey?: string;
   private rawState = EMPTY_CONTROLS_STATE_V1;
   private claimed = false;
 
@@ -135,21 +140,26 @@ class GameControlsInputElement extends HTMLElement {
     // A projector insertBefore disconnects this element and reconnects it in the
     // same turn. That move must keep the open menu; only a real removal tears it down.
     queueMicrotask(() => {
-      if (this.isConnected) return;
-      this.stopSource?.();
-      this.stopSource = undefined;
-      this.stopRefresh();
-      this.resetSelectHold();
-      this.settings?.destroy();
-      this.settings = undefined;
-      this.rawState = EMPTY_CONTROLS_STATE_V1;
-      const target = this.ownerDocument.defaultView;
-      if (target !== null && this.claimed) {
-        const registry = owners.get(target);
-        if (registry?.get("controls") === this) registry.delete("controls");
-      }
-      this.claimed = false;
+      if (!this.isConnected && this.claimed) this.release();
     });
+  }
+
+  private release(): void {
+    this.stopSource?.();
+    this.stopSource = undefined;
+    this.stopRefresh();
+    this.attachment?.destroy();
+    this.attachment = undefined;
+    this.preferenceKey = undefined;
+    this.storageFailed = false;
+    this.swaps = DEFAULT_SWAPS;
+    this.rawState = EMPTY_CONTROLS_STATE_V1;
+    const target = this.ownerDocument.defaultView;
+    if (target !== null) {
+      const registry = owners.get(target);
+      if (registry?.get("controls") === this) registry.delete("controls");
+    }
+    this.claimed = false;
   }
 
   private startIfReady(): void {
@@ -159,39 +169,65 @@ class GameControlsInputElement extends HTMLElement {
     const registry = owners.get(target) ?? new Map<string, HTMLElement>();
     if (!owners.has(target)) owners.set(target, registry);
     const current = registry.get("controls");
-    if (current !== undefined && current !== this) {
+    // A replacement can mount in the same reconciliation as the removed owner.
+    if (current instanceof GameControlsInputElement && !current.isConnected) current.release();
+    if (registry.has("controls") && current !== this) {
       this.setAttribute("data-input-disabled", "duplicate");
       return;
     }
     this.removeAttribute("data-input-disabled");
     registry.set("controls", this);
     this.claimed = true;
-    ({ swaps: this.swaps, storageFailed: this.storageFailed } = loadSwaps(target));
+    this.loadPreferences();
+    this.attachment = GameControlsInputElement.attach?.(this);
     this.stopSource = createControlsInputSource(target, this).start((publication) => {
       if (publication.state !== null) this.rawState = publication.state;
       this.emit(remapPublication(publication, this.swaps));
     });
   }
 
-  private toggleSwap(key: keyof ButtonSwaps): void {
-    const target = this.ownerDocument.defaultView;
-    if (!target || !this.isConnected) return;
-    this.swaps = { ...this.swaps, [key]: !this.swaps[key] };
-    this.storageFailed = !saveSwaps(target, this.swaps);
-    this.settings?.syncSwaps(this.swaps, this.storageFailed);
+  attributeChangedCallback(): void {
+    if (this.claimed) this.loadPreferences();
+  }
 
+  private loadPreferences() {
+    const key = this.getAttribute("preferences-key") || undefined;
+    if (key === this.preferenceKey) return;
+    this.preferenceKey = key;
+    const restored = key ? loadSwaps(this.ownerDocument.defaultView!, key) : { swaps: DEFAULT_SWAPS, storageFailed: false };
+    this.storageFailed = restored.storageFailed;
+    this.applySwaps(restored.swaps);
+  }
+
+  get buttonSwaps(): ButtonSwaps { return this.swaps; }
+  get persistence(): "disabled" | "failed" | "enabled" {
+    return !this.preferenceKey ? "disabled" : this.storageFailed ? "failed" : "enabled";
+  }
+
+  setButtonSwaps(swaps: ButtonSwaps): void {
+    if (typeof swaps?.swapFaceButtons !== "boolean" || typeof swaps.swapShoulders !== "boolean") {
+      throw new TypeError("Invalid controls button swaps");
+    }
+    const next = { swapShoulders: swaps.swapShoulders, swapFaceButtons: swaps.swapFaceButtons };
+    if (this.claimed && this.preferenceKey) this.storageFailed = !saveSwaps(this.ownerDocument.defaultView!, this.preferenceKey, next);
+    this.applySwaps(next);
+  }
+
+  private applySwaps(swaps: ButtonSwaps) {
+    this.swaps = Object.freeze(swaps);
     // A layout change reconciles held state without fabricating button edges.
     const next = remapState(this.rawState, this.swaps);
     const previous = this.refreshPayload ?? EMPTY_CONTROLS_STATE_V1;
     if (next.down.some((button, index) => button !== previous.down[index])) {
       this.emit({ state: next, events: [] });
     }
+    this.dispatchEvent(new Event("buttonswapschange"));
   }
 
   private emit(publication: ControlsPublication): void {
     if (publication.state !== null) {
       const state = publication.state;
-      this.updateSelectHold(state.down.includes("select"));
+      this.attachment?.state(state);
       this.context?.emitCustomEvent("input.state", state, { broadcast: "top-frame", channel: "controls.state" });
       if (state.down.length === 0) this.stopRefresh();
       else {
@@ -215,40 +251,6 @@ class GameControlsInputElement extends HTMLElement {
     if (this.refreshTimer !== undefined) clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
     this.refreshPayload = undefined;
-  }
-
-  private updateSelectHold(pressed: boolean): void {
-    if (pressed === this.selectDown) return;
-    this.selectDown = pressed;
-    if (!pressed) {
-      this.cancelSelectTimer();
-      this.selectTriggered = false;
-      return;
-    }
-    this.selectTriggered = false;
-    this.selectTimer = setTimeout(() => {
-      this.selectTimer = undefined;
-      if (!this.isConnected || !this.selectDown || this.selectTriggered) return;
-      this.selectTriggered = true;
-      this.openOverlay();
-    }, SELECT_HOLD_MS);
-  }
-
-  private cancelSelectTimer(): void {
-    if (this.selectTimer !== undefined) clearTimeout(this.selectTimer);
-    this.selectTimer = undefined;
-  }
-
-  private resetSelectHold(): void {
-    this.cancelSelectTimer();
-    this.selectDown = false;
-    this.selectTriggered = false;
-  }
-
-  private openOverlay(): void {
-    this.settings ??= new ControlsSettings(this.ownerDocument, (key) => this.toggleSwap(key));
-    this.settings.syncSwaps(this.swaps, this.storageFailed);
-    this.settings.open();
   }
 }
 

@@ -53,7 +53,7 @@ frame.capabilities
 固定：
 
 ```text
-one carrier application unit
+one logical application unit
 = one UTF-8 JSON text string
 = exactly one JSON-RPC message object
 ```
@@ -63,14 +63,14 @@ JSON-RPC Batch Array禁止。
 Typical bindings：
 
 ```text
-Hostra WebSocket  one complete text message
-PWA MessagePort   postMessage(string)
-MemoryCarrier     string
+Hostra WebSocket  ordered text frames
+PWA MessagePort   ordered string units
+MemoryCarrier     the same physical framing
 ```
 
 Structured Clone / Transferable 只用于 Platform bootstrap/provisioning，不扩大 Runtime Control application value model。
 
-Generic JSON representation由 `@loomrealm/wire` 定义；Runtime Control Profile在其上增加 domain/profile limits、direction/state/error semantics。
+Wire 定义通用 JSON 表达。Runtime Control 负责方向、状态、关联及错误语义。
 
 ### Duplicate source members
 
@@ -248,15 +248,11 @@ Request ID只做 correlation，不是 operation ID/idempotency key。
 固定 pipeline：
 
 ```text
-carrier string
+ordered physical frames
 ↓
-actual UTF-8 byte gate <= 1 MiB
+complete logical JSON text
 ↓
-Wire parseJsonText
-↓
-JSON container depth <= 64
-↓
-profile/domain hard limits
+Wire parseJsonText with Unicode validation
 ↓
 Wire decodeJsonRpcMessage
 ↓
@@ -271,66 +267,21 @@ Control/Profile state gate
 typed role handler
 ```
 
-Representation invalid、oversize、depth/limit violation、invalid JSON-RPC envelope、wrong direction、invalid params 等不得进入 role business authority callback。
+非法 JSON、错误的信封、方向或参数均不得进入业务回调。
 
 ---
 
-## 9. JSON / Message Limits
+## 9. Representation and transport
 
-Connection-wide：
+业务数据的体积、深度、字符串长度及容器成员数由产品决定。协议保留合法 JSON、完整 Unicode、闭合方法结构、非空身份、唯一的正安全整数版本列表及安全的关联 ID。错误码须为非空 ASCII 字符串，FrameFailure 另遵循 Frame 协议的语法。
 
-```text
-max application message              1,048,576 UTF-8 bytes
-max JSON container nesting depth     64
-plain JSON-compatible representation
-closed method/result/error schemas
-```
-
-Control additionally：
-
-```text
-protocolVersions entries             1..16
-bootstrapToken                       1..4096 UTF-8 bytes
-SubsystemRuntimeError.code           1..128 ASCII chars
-SubsystemRuntimeError.message        0..4096 UTF-8 bytes
-```
-
-Frame additionally follows Frozen Frame v1：
-
-```text
-standalone business JsonValue        <= 524,288 bytes
-JsonValue string                     <= 262,144 UTF-8 bytes
-JSON object key                      <= 256 UTF-8 bytes
-array elements                       <= 16,384
-object members                       <= 16,384
-frameId / activationId               1..128 UTF-8 bytes
-targetSubsystemKey                   1..256 UTF-8 bytes
-FrameFailure.code                    1..128 ASCII chars
-FrameFailure.message                 0..4096 UTF-8 bytes
-```
-
-Unpaired surrogate rejected by profile/domain validation。
-
-All platforms measure actual UTF-8 JSON text carrier unit；不存在 PWA structured-object/reference-equivalent sizing。
+各方向按序传输完整逻辑消息。大消息拆成物理帧，每个中间帧需由接收端确认后再发送下一帧。确认仅表示物理接收进度，不证明业务操作成功。独立接收确认，避免双向发送互相阻塞。
 
 ---
 
 ## 10. Outbound Preflight
 
-Sender MUST validate method/schema/profile limits before the message enters carrier writer。
-
-Hard byte limit MUST be enforced without first materializing an arbitrarily expanding serialized shared DAG。
-
-Conformant strategy：
-
-```text
-validate JsonValue with Wire semantics
-→ bounded serialized UTF-8 size measurement, stop > limit
-→ only when within limit call Wire stringifyJson
-→ serialized writer
-```
-
-Runtime Control owns profile budget；Wire remains generic representation authority。
+Sender MUST validate JSON, method shape and Unicode before entering the serialized writer. Deep JSON MUST use iterative traversal. Shared values serialize once per occurrence. Physical frame size imposes no logical payload ceiling.
 
 Outbound local schema/profile violation is local-fatal/programming error, not a remote semantic Error and MUST NOT be emitted as business Frame failure。
 
@@ -401,7 +352,7 @@ Shared connection does not mean shared timeout value。
 Frame seven Requests：
 
 ```text
-1000 <= frameDeadlineMs <= 300000
+1 <= frameDeadlineMs <= 2_147_483_647 (current platform timer range)
 integer ms
 finite
 sender-local
@@ -654,8 +605,8 @@ request-id-exhaustion-no-wrap
 one-json-text-message-unit
 no-jsonrpc-batch
 actual-utf8-1mib
-json-depth-64
-profile-limits
+deep-wide-json-and-fragmented-round-trip
+invalid-unicode-and-structural-errors
 unpaired-surrogate-rejected
 duplicate-json-source-follows-wire-semantics
 finite-frame-deadlines
@@ -683,8 +634,8 @@ hostra-pwa-equivalent-control-frame-trace
 9. same sender Control+Frame Request IDs strict monotonically increase，never reuse/wrap；
 10. one application unit = one UTF-8 JSON text JSON-RPC object；Batch禁止；
 11. source duplicate JSON member semantics跟随 frozen Wire/JSON.parse；
-12. Profile owns 1 MiB/depth/domain resource limits，Wire owns generic JSON representation；
-13. outbound hard-limit preflight must be bounded before stringify materialization；
+12. Wire 负责 JSON 表达及分片，产品负责业务数据规模。
+13. 发送前验证结构和 Unicode，按序传输并完整重组。
 14. Response send acceptance happens-before `afterResponse` dependent operation；
 15. finite deadline covers send + response；pending settlement first-wins；
 16. Frame timeout/loss ambiguous，no retry/replay；

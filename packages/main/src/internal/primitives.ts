@@ -1,7 +1,6 @@
 import type { DeadlineScheduler } from "@loomrealm/platform-ports";
 import type { FrameOutcome as ControlFrameOutcome } from "@loomrealm/runtime-control";
 import {
-  utf8ByteLength,
   type JsonObject,
   type JsonValue,
 } from "@loomrealm/wire";
@@ -136,7 +135,7 @@ export async function resolvesWithin(
   return settled;
 }
 
-export function validProtocolString(value: unknown, maxBytes: number): value is string {
+export function validProtocolString(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0) return false;
   for (let index = 0; index < value.length; index += 1) {
     const unit = value.charCodeAt(index);
@@ -148,7 +147,7 @@ export function validProtocolString(value: unknown, maxBytes: number): value is 
       return false;
     }
   }
-  return utf8ByteLength(value) <= maxBytes;
+  return true;
 }
 
 interface CloneFrame {

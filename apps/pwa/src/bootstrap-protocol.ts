@@ -1,3 +1,5 @@
+import { validatePwaLogicalModule as logicalModule } from "@loomrealm/game-launcher-pwa";
+
 export const PWA_PROTOCOL_VERSION = 1 as const;
 
 export interface PwaServiceWorkerGenerationV1 {
@@ -138,16 +140,8 @@ function object(value: unknown, fields: readonly string[], label: string): Recor
 }
 
 function text(value: unknown, label: string): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 1024) throw new TypeError(`Invalid ${label}`);
+  if (typeof value !== "string" || value.length === 0) throw new TypeError(`Invalid ${label}`);
   return value;
-}
-
-function logicalModule(value: unknown): string {
-  const result = text(value, "logicalModule");
-  if (new TextEncoder().encode(result).byteLength > 512 || !result.endsWith(".mjs") || result.includes("\\") || result.includes(":")) throw new TypeError("Invalid logicalModule");
-  const segments = result.split("/");
-  if (segments.some((segment) => !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(segment))) throw new TypeError("Invalid logicalModule");
-  return result;
 }
 
 function port(value: unknown): MessagePort {

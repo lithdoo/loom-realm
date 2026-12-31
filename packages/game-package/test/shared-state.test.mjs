@@ -24,14 +24,14 @@ test("optional State document validates, detaches, freezes, and preserves exact 
   assert.equal("state" in validateGameEntryV1(entry()), false);
 });
 
-test("State schema stays closed and maps invalid, duplicate, and limit failures", () => {
+test("State schema stays closed and distinguishes invalid and duplicate records", () => {
   assert.throws(() => validateGameEntryV1(entry({ records: [], extra: true })), fails("GAME_ENTRY_INVALID"));
   assert.throws(() => validateGameEntryV1(entry({ records: [{ namespace: "a/b", key: "k", value: null }] })), fails("SHARED_STATE_INITIAL_INVALID"));
   assert.throws(() => validateGameEntryV1(entry({ records: [
     { namespace: "n", key: "k", value: null },
     { namespace: "n", key: "k", value: 1 },
   ] })), fails("SHARED_STATE_INITIAL_DUPLICATE"));
-  assert.throws(() => validateGameEntryV1(entry({ records: [{ namespace: "n", key: "k", value: "x".repeat(256 * 1024) }] })), fails("SHARED_STATE_INITIAL_LIMIT_EXCEEDED"));
+  validateGameEntryV1(entry({ records: [{ namespace: "n", key: "k", value: "x".repeat(256 * 1024) }] }));
 });
 
 test("platform, revision, transaction, and Save/Load fields are rejected from State schema", () => {

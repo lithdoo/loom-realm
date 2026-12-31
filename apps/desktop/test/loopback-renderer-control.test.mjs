@@ -30,7 +30,11 @@ test("Control rendezvous converges in both arrival orders with one-shot endpoint
     await carrier.send("hello");
     assert.equal(await new Promise((resolve) => socket.once("message", (raw) => resolve(raw.toString()))), "hello");
     await assert.rejects(connect(candidate.controlEndpoint));
-    candidate.retire(); binding.close(); socket.close();
+    assert.equal(candidate.lifetime.aborted, false);
+    socket.close();
+    await carrier.closed;
+    assert.equal(candidate.lifetime.aborted, true);
+    candidate.retire(); binding.close();
   }
 });
 
@@ -45,4 +49,29 @@ test("Control rendezvous cancellation does not consume the opposite side", async
   const socket = await connect(candidate.controlEndpoint);
   assert.ok(await acquired);
   socket.close(); binding.close();
+});
+
+test("abort between endpoint creation and renderer connection revokes the pending document", { timeout: 3000 }, async (t) => {
+  const binding = new LoopbackRendererControlBinding();
+  t.after(() => binding.close());
+  const controller = new AbortController();
+  const pending = binding.binding.acquire("token", controller.signal);
+  const candidate = await binding.beginDocument(new AbortController().signal);
+  controller.abort(new Error("acquire abandoned"));
+  await assert.rejects(pending, /acquire abandoned/);
+  assert.equal(candidate.lifetime.aborted, true);
+  await assert.rejects(connect(candidate.controlEndpoint));
+});
+
+test("navigation supersession while opening an endpoint hands it to the newest document only", { timeout: 3000 }, async (t) => {
+  const binding = new LoopbackRendererControlBinding();
+  t.after(() => binding.close());
+  const acquired = binding.binding.acquire("token", new AbortController().signal);
+  const superseded = binding.beginDocument(new AbortController().signal);
+  const current = binding.beginDocument(new AbortController().signal);
+  await assert.rejects(superseded, /superseded/);
+  const candidate = await current;
+  const socket = await connect(candidate.controlEndpoint);
+  assert.ok(await acquired);
+  socket.close();
 });

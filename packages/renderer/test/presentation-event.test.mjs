@@ -34,6 +34,10 @@ test("Presentation Event carrier validates, correlates, and preserves FIFO", asy
   await binding.publish(publication({ type: "after" }));
   assert.deepEqual(seen.map(({ type }) => type), ["input.state", "reject", "after"]);
   assert.deepEqual(seen[0].payload.data, { down: ["KeyW"] });
+  const large = "x".repeat(1024 * 1024 + 1);
+  await binding.publish(publication({ type: "t".repeat(129), channel: "c".repeat(257),
+    payload: { domainId: "domain", targetKey: "node", data: { large } } }));
+  assert.equal(seen.at(-1).payload.data.large, large);
   await server.close();
 });
 

@@ -238,9 +238,8 @@ Shared State Record identities do not participate in executable key-set join。
 7. contain no `\\`；
 8. contain no `:`；
 9. contain no NUL/control char；
-10. have UTF-8 length ≤ 512 bytes；
-11. have `.mjs` suffix；
-12. each segment matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。
+10. have the `.mjs` suffix.
+11. Each segment MUST match `^[A-Za-z0-9][A-Za-z0-9._-]*$`. The target filesystem determines the representable path and segment lengths.
 
 Reject examples：
 
@@ -348,8 +347,8 @@ Values MUST satisfy：
 
 ```text
 helloDeadlineMs             integer in [1, 2_147_483_647]
-frameDeadlineMs             integer in [1_000, 300_000]
-terminalCleanupDeadlineMs   integer in [1, 300_000]
+frameDeadlineMs             integer in [1, 2_147_483_647]
+terminalCleanupDeadlineMs   integer in [1, 2_147_483_647]
 terminationGraceMs          integer in [1, 2_147_483_647]
 ```
 
@@ -573,11 +572,7 @@ Shared State READY is a sibling Session bootstrap condition and MUST NOT be infe
 
 ## 15. Runner Bootstrap Context
 
-Reserved M6 environment value：
-
-```text
-LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP
-```
+The parent writes the UTF-8 bootstrap JSON to the child’s private stdin pipe and closes the writer. The Runner consumes the pipe to EOF before loading any business module.
 
 Normative envelope：
 
@@ -587,6 +582,7 @@ interface HostraNodeRunnerBootstrapContextV1 {
   readonly subsystemKey: string;
   readonly physicalModule: string;
   readonly controlEndpoint: string;
+  readonly sharedStateEndpoint: string;
   readonly bootstrapToken: string;
   readonly controlProtocolVersions: readonly [1];
   readonly helloDeadlineMs: number;
@@ -595,7 +591,7 @@ interface HostraNodeRunnerBootstrapContextV1 {
 }
 ```
 
-Encoded JSON MUST be ≤ 16_384 UTF-8 bytes and closed-validated。
+The Runner MUST validate the closed envelope and all field types. The encoding has no product byte budget.
 
 MUST NOT contain：
 
@@ -608,14 +604,14 @@ Renderer/Data material
 Content bearer
 ```
 
-The exact physical SharedStateClient binding material, when implemented, MUST use a private dedicated bootstrap/binding seam owned by concrete composition；it MUST NOT silently expand this frozen M6 Control bootstrap envelope unless a later profile revision explicitly freezes such a change。
+The dedicated Shared State endpoint belongs to the concrete composition. Shared State operations use that endpoint independently of Runtime Control.
 
 Runner MUST consume/scrub Control bootstrap before business import：
 
 ```text
-copy encoded value to local variable
-→ delete reserved env key from process.env
+read private stdin pipe to EOF
 → parse/validate/freeze local context
+→ release encoded text
 → only then import business module
 ```
 
@@ -641,7 +637,7 @@ WINDIR
 Host-owned values MAY then be synthesized：
 
 ```text
-LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP
+LOOMREALM_HOSTRA_SESSION_EVENTS_ENDPOINT
 LOOMREALM_HOSTRA_CONTENT_ACCESS     // M12+ when supplied
 ELECTRON_RUN_AS_NODE=1             // conditional Electron RuntimeHosting composition only
 ```
@@ -948,7 +944,7 @@ child observers installed before awaiting spawn
 exit is canonical termination fact
 launch abort converges pending physical resources
 package-owned Runner is argv entry
-Runner scrubs bootstrap env before business import
+Runner consumes the bootstrap pipe and scrubs dedicated binding variables before business import
 safe copied parent-env allowlist
 Runtime Control text MessageCarrier
 spawn != connected != identified != ready

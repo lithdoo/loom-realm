@@ -73,6 +73,8 @@ export interface SchemaFormRequestV1 {
   readonly schema: SchemaFormV1;
   readonly initialValue?: SchemaFormDataV1;
   readonly cancelable?: boolean;
+  readonly zIndex?: number;
+  readonly className?: string;
   readonly onSubmit?: (
     value: SchemaFormDataV1,
     control: SchemaFormSubmitControlV1,
@@ -139,19 +141,9 @@ Frame abort / validator-program failure / internal failure
 → reject
 ```
 
-A `Frame` may have at most one active Schema Form：
+A Frame can host concurrent forms. Each call receives an independent RenderDomain, root key and event subscription. Only matching root keys can submit, cancel or restore a form. Closing one form leaves the others active. Frame or Scope abort settles every associated form.
 
-```text
-openSchemaForm(frame, A)
-→ A active
-
-openSchemaForm(frame, B) before A settles
-→ reject B with SCHEMA_FORM_ALREADY_OPEN
-→ create no B RenderDomain/InputListener/resources
-→ do not disturb A
-```
-
-The registration is per Frame, not process-global.
+The session observes Frame and Scope abort immediately. It subscribes to presentation events before mounting the RenderDomain so a one-shot draft restore has a listener. If the session ends before subscription completes, it closes any late subscription without mounting a form.
 
 All terminal paths share one settle-once cleanup path：
 
@@ -163,11 +155,9 @@ validator/program failure
 internal failure
         ↓
 stop accepting form events
-unsubscribe InputListener callback
-close InputListener
+close presentation event subscription
 close RenderDomain
-remove Frame abort listener
-release active-form registration
+remove Frame and Scope abort listeners
 settle Promise exactly once
 ```
 
@@ -338,30 +328,15 @@ String `minLength`/`maxLength` use ECMAScript `value.length` (UTF-16 code units)
 
 v1 performs no implicit trim, case folding, Unicode normalization, locale number conversion or other value normalization.
 
-## 6. Schema validity and limits
+## 6. Schema validity
 
 Schema and initial value are preflight-validated before active-form resources are created.
 
-Exact v1 limits：
+Field count, key length, document size, and event size belong to the product. The library validates shape and declared field constraints.
 
 ```text
-maximum fields                             128
-maximum field.key UTF-8 bytes              128
-maximum localstorageKey UTF-8 bytes        256
-maximum compact SchemaFormV1 JSON          65,536 bytes
-maximum compact initialValue JSON          65,536 bytes
-maximum compact validator error-map JSON   65,536 bytes
-maximum Change/Submit/Restore event data   131,072 bytes
-```
-
-The 65,536-byte limits are Schema Form boundaries, intentionally below generic Render/User Input ceilings.
-
-Rules：
-
-```text
-fields.length                  0..128
-field.key                      valid Unicode, non-empty, unique, 1..128 UTF-8 bytes
-localstorageKey                valid Unicode, non-empty, unique within one schema, 1..256 UTF-8 bytes
+field.key                      valid Unicode, non-empty, unique
+localstorageKey                valid Unicode, non-empty, unique within one schema
 other schema strings           valid Unicode; may be empty
 validator error strings        non-empty
 
@@ -427,7 +402,6 @@ All normalize to one empty error map.
 
 A non-empty object means field validation errors. Every key must name an existing field; every value must be a non-empty string. Invalid shapes are program/validator failure, not user validation errors.
 
-After shape validation, non-null error map compact JSON must be <= 65,536 UTF-8 bytes.
 
 ### 7.1 Change validation
 
@@ -477,7 +451,6 @@ Untrusted user/remote content must not be evaluated as `validateOnChange` / `val
 export type SchemaFormErrorCode =
   | "SCHEMA_FORM_INVALID_SCHEMA"
   | "SCHEMA_FORM_INVALID_INITIAL_VALUE"
-  | "SCHEMA_FORM_ALREADY_OPEN"
   | "SCHEMA_FORM_VALIDATOR_FAILED"
   | "SCHEMA_FORM_INVALID_VALIDATOR_RESULT";
 
@@ -497,19 +470,16 @@ export class SchemaFormError extends Error {
 Mapping：
 
 ```text
-invalid schema shape/declaration/default/constraint/schema budget
+invalid schema shape/declaration/default/constraint
 → SCHEMA_FORM_INVALID_SCHEMA
 
 unknown/wrong/invalid initial value
 → SCHEMA_FORM_INVALID_INITIAL_VALUE
 
-second active form for same Frame
-→ SCHEMA_FORM_ALREADY_OPEN
-
 validator compilation/execution throws
 → SCHEMA_FORM_VALIDATOR_FAILED
 
-validator returns invalid result shape/budget
+validator returns invalid result shape
 → SCHEMA_FORM_INVALID_VALIDATOR_RESULT
 ```
 
@@ -520,16 +490,13 @@ Path rules：
 ```text
 invalid concrete schema member
 → exact path, e.g. schema.fields[2].key
-whole schema shape/version/size
+whole schema shape/version
 → "schema"
 
 invalid concrete initial member
 → initialValue.<fieldKey>
-whole initial object shape/size
+whole initial object shape
 → "initialValue"
-
-SCHEMA_FORM_ALREADY_OPEN
-→ undefined
 
 validator failure/result
 → "schema.validateOnChange" or "schema.validateOnSubmit"
@@ -543,7 +510,6 @@ Preflight ordering：
 validate outer API shape
 → validate schema
 → validate initialValue against validated schema
-→ check one-active-form-per-Frame
 → compile validators / establish session
 → create presentation/input resources
 ```
@@ -594,7 +560,7 @@ lr-schema-form
 └─ lr-schema-form-field*
 ```
 
-RenderNode keys are private interaction identity, not derived from potentially 128-byte semantic field keys.
+RenderNode keys are private interaction identity, not derived from semantic field keys.
 
 Each open interaction allocates one process-local monotonic safe-integer serial `N`：
 
@@ -607,13 +573,7 @@ field 1   sf:N:f:1
 
 Serial is not reused during process lifetime; safe-integer exhaustion fails rather than wrapping identity.
 
-The fixed RenderDomain z-index is：
-
-```ts
-const SCHEMA_FORM_Z_INDEX = 2_147_483_647;
-```
-
-v1 does not introduce an overlay/z-index allocator.
+The caller chooses a signed safe integer RenderDomain z-index (default 0) and an optional root className. Browser applications can inherit their own theme or supply a Web Awesome theme class.
 
 Conceptual projection：
 
@@ -621,12 +581,7 @@ Conceptual projection：
 {
   key: `sf:${N}`,
   tag: "lr-schema-form",
-  attrs: {
-    class:
-      "wa-theme-default wa-palette-default " +
-      "wa-brand-blue wa-neutral-gray " +
-      "wa-success-green wa-warning-yellow wa-danger-red",
-  },
+  attrs: request.className === undefined ? {} : { class: request.className },
   data: formRenderData,
   children: schema.fields.map((field, index) => ({
     key: `sf:${N}:f:${index}`,
@@ -789,7 +744,7 @@ cancelable=false + hide request
 
 Submit/Cancel buttons never directly close the dialog.
 
-`wa-dialog` owns browser modality/focus containment/backdrop. `lr-schema-form` captures previous meaningful focus target and, after RenderDomain-driven removal, best-effort restores it only if still connected/visible/enabled/non-inert/focusable, using `focus({preventScroll:true})`.
+`wa-dialog` owns browser modality, focus containment and the backdrop. Only the top dialog restores focus on removal. Removing an underlying form passes its focus target to the successor. Hide events from nested controls never cancel the form. `lr-schema-form` captures previous meaningful focus target and, after RenderDomain-driven removal, best-effort restores it only if still connected/visible/enabled/non-inert/focusable, using `focus({preventScroll:true})`.
 
 Pointer/keyboard interaction handled by form Presentation is stopped before bubbling to Window-level physical input source. Gamepad/non-DOM suppression is outside v1.
 
@@ -979,33 +934,16 @@ context.emitCustomEvent("cancel");
 
 Used by header close, footer Cancel and Escape only when cancelable. WC never directly removes itself. Subsystem rechecks `request.cancelable` before resolving cancelled.
 
-## 16. Event-size boundary and fail-closed consumption
+## 16. Event validation
 
-Component-supplied Change/Submit/Restore `data` compact JSON UTF-8 size must be <= 131,072 bytes.
-
-Browser preflight：
-
-```text
-oversize Change
-→ keep local edit
-→ emit nothing
-
-over-size Submit
-→ emit nothing
-→ show presentation-local "Form data is too large"
-→ clear that local message once snapshot returns within limit
-```
-
-Subsystem independently remeasures the same limit; browser check is UX containment, subsystem check is authoritative Schema Form boundary.
-
-Schema Form listens on `WEB_PRESENTATION_EVENT_CHANNEL_V1` using the same caller Frame and accepts only the allocated `rootKey`.
+Change, Submit and Restore send complete snapshots, including large field values. Schema Form listens on `WEB_PRESENTATION_EVENT_CHANNEL_V1` using the same caller Frame and accepts only the allocated `rootKey`.
 
 Fail-closed rules：
 
 ```text
 targetKey != active rootKey      → ignore
 unknown event name               → ignore
-malformed/oversize change/submit/restore → ignore, zero state/error mutation
+malformed change/submit/restore → ignore, zero state/error mutation
 cancel when cancelable=false     → ignore
 duplicate after settlement       → ignore
 ```
@@ -1052,7 +990,6 @@ provider/plugin framework
 computed fields
 general-purpose scripting beyond the two trusted synchronous validators
 arbitrary extension/metadata bags
-multiple concurrent forms in one Frame
 multi-page wizard
 independent Schema Form subsystem
 Schema Form-owned gameplay side effects（业务 side effects 始终由 caller/onSubmit 拥有）
@@ -1111,7 +1048,7 @@ RenderDomain.emit({
 })
 ```
 
-Payload 是 partial field update。每个 field 必须存在；一个 payload 内 field 不得重复；`errorMsg` 必须是 non-empty Unicode scalar string；errors 数不超过 fields 数；compact payload 不超过 131,072 bytes。`sendValidateError([])` 是合法 no-op，不清错也不发 Event。
+Payload 是 partial field update。每个 field 必须存在；一个 payload 内 field 不得重复；`errorMsg` 必须是 non-empty Unicode scalar string；errors 数不超过 fields 数。`sendValidateError([])` 是合法 no-op，不清错也不发 Event。
 
 该反馈 transient、non-authoritative、no-history：不进入 retained Store、Shared State、canonical data，Renderer rebuild 不 replay。每个 Field 只维护一个 current displayed error，且没有 Runtime-vs-business source priority：
 
@@ -1134,25 +1071,25 @@ later Browser-delivered presentation input replaces earlier display
 
 Session projection invariants：
 
-- `fieldCount === schema.fields.length`，范围 0..128。
+- `fieldCount === schema.fields.length`。
 - `restoreAllowed=true` iff field 有 `localstorageKey` 且 request `initialValue` 没有 own `field.key`；显式 `""`、`0`、`false` 都禁止该 field restore。
 - `restoreAllowed` 是 Session immutable fact；无 key 时必须 false。
 - `restorePending` 初始为是否存在任一 allowed field，是 Runtime retained fact，只能 `true → false`。
 
-Browser 仅在 `restorePending=true` 时执行本 Presentation instance 的一次 barrier：等待 exactly `fieldCount` 个 direct Fields 首次 valid RenderData；基于 RenderData 构造 detached complete baseline；best-effort 读取 eligible storage；先完成 primitive/type/option 与 131,072-byte preflight，再原子应用 substitutions；emit 一个 private `restore` complete snapshot；不等待 ACK 即释放 barrier。
+Browser 仅在 `restorePending=true` 时执行本 Presentation instance 的一次 barrier：等待 exactly `fieldCount` 个 direct Fields 首次 valid RenderData；基于 RenderData 构造 detached complete baseline；best-effort 读取 eligible storage；先完成 primitive/type/option 校验，再原子应用 substitutions；emit 一个 private `restore` complete snapshot；不等待 ACK 即释放 barrier。
 
-若 restored candidate 超限，必须丢弃全部 substitutions 并 size-preflight baseline fallback；fallback 合法则 emit fallback restore，fallback 也超限则不应用、不 emit、释放 barrier并保持 usable/pending。Local storage read/write failure不得阻塞其他 field 或表单。
+Local storage read/write failure不得阻塞其他 field 或表单。
 
 Runtime 规则：
 
-- pending=false 的 restore ignore；malformed/oversize restore ignore，pending 保持 true，zero canonical/error mutation。
+- pending=false 的 restore ignore；malformed restore ignore，pending 保持 true，zero canonical/error mutation。
 - valid restore 与 canonical（exact own keys；primitive equality；`-0`/`0` 相同）相等时只 consume pending，不跑 `validateOnChange`。
 - valid restore 不等时 consume pending，并走 built-in + `validateOnChange` 更新 canonical/errors。
 - pending=true 时任意合法 ordinary change/submit 先 consume pending，再走原语义。
 - 每次 pending true→false 且 form 仍 active，必须投影新的 root RenderData；同一步 terminal close 时不发无意义 root update。
 - restore event 丢失不锁 Browser。pending 仍 true 时 fresh Presentation 可以重试；一旦 false，Renderer/WebComponent rebuild 不得再读 localStorage，必须保留 Runtime canonical state。
 
-Browser submit 顺序固定为：collect complete snapshot → 131,072-byte preflight → best-effort write every configured field → emit submit。超限时 show size error、zero write、zero submit。单 key write failure不阻止其他 key 或 submit；后续 validation/async failure/cancelLoading 不回滚最近 submit-attempt draft。
+Browser submit 顺序固定为：collect complete snapshot → best-effort write every configured field → emit submit。单 key write failure不阻止其他 key 或 submit；后续 validation/async failure/cancelLoading 不回滚最近 submit-attempt draft。
 
 ## 23. Framework boundary and failure semantics
 
@@ -1162,7 +1099,7 @@ Failure classification：ordinary validation keeps active；external validation 
 
 ## 24. Compatibility rule
 
-The public request/result/error/model, validation/value semantics, event names/payload shapes, lifecycle, limits and Browser Presentation ABI in this document are the v1 compatibility surface.
+The public request/result/error/model, validation/value semantics, event names/payload shapes, lifecycle and Browser Presentation ABI in this document are the v1 compatibility surface.
 
 Incompatible change requires an explicit contract change; private refactoring cannot reinterpret them.
 

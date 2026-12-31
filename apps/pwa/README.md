@@ -1,92 +1,51 @@
 # LoomRealm PWA
 
-`apps/pwa` 是 LoomRealm 的 canonical PWA product composition。架构、authority 与 frozen topology 见 [`doc/20-modules/pwa-host`](../../doc/20-modules/pwa-host/README.md)；正式跨角色边界见 [`PWA Launcher / Worker Profile v1`](../../doc/15-contracts/pwa-launcher-profile-v1.md)。
+生产构建入口为工作区内的 `@loomrealm/pwa/build`。该应用是私有工作区，使用前先构建依赖。演示和资格入口见 [examples/pwa-demo](../../examples/pwa-demo)。普通安装与离线交付使用相同的 [Installation V3](../../doc/20-modules/pwa-host/bundle-download.md)。
 
-本目录只拥有 PWA-specific physical entry/composition，不重新定义 Main、Shared State、Subsystem、Renderer、Content 或 game-lib 的逻辑 authority。
+## 构建产品
 
-Build/test 请使用本 package 与 repository root `package.json` 中现有脚本；qualification/currentness 规则见 [`doc/30-development/qualification.md`](../../doc/30-development/qualification.md)。
-
-## Installation V2
-
-V2 is a clean break. Deploy the new shell and Service Worker together at a fresh scope outside any old registration. The first installation requires a network connection. Old installations and download checkpoints are neither opened nor deleted. Content URLs and the launcher protocol remain unchanged.
-
-## Generic game installation bundles
-
-A consumer repository owns game-specific source packaging. Its Source Packager reads the game FSDB Root, calls `listFsdbPaths`, opens each database with `openFsdb({ root, path })`, and attaches that database's `databasePath` to every content entry. It then supplies one JSON payload to the LoomRealm generic PWA builder.
-
-The generic builder validates that payload, checks `databasePath` and full Content identity uniqueness, computes the bundle ID, and emits install assets. It does not scan a game source directory, discover databases, or call FSDB Core. The installer continues to stage, verify, index, and publish the installation.
-
-The following JSON is a **build input only**. Never publish it alongside the product.
-
-```json
-{
-  "formatVersion": 1,
-  "gameEntryText": "{ ... }",
-  "launchManifestText": "{ ... }",
-  "presentation": { "formatVersion": 1, "scripts": [], "styles": [] },
-  "executables": [
-    {
-      "logicalModule": "subsystems/main.mjs",
-      "mime": "text/javascript",
-      "source": "export default ..."
-    }
-  ],
-  "content": [
-    {
-      "databasePath": "GameData/World",
-      "kind": "record",
-      "namespace": "struct.Map",
-      "key": "1",
-      "mime": "application/json",
-      "encoding": "base64",
-      "body": "eyJ4IjoxfQ=="
-    }
-  ]
-}
-```
-
-Build an app-scoped artifact with:
-
-```sh
-npm run build:bundle -w @loomrealm/pwa -- \
-  --bundle /absolute/path/to/installation-bundle-input.json \
-  --app-id my-game \
-  --base-path /pwa/my-game/
-```
-
-The artifact is written to `apps/pwa/dist/staging/pwa/<app-id>/`. The builder validates the manifests, executable module identities, `databasePath`, full Content identities (`databasePath + kind + namespace + key`) and base64 bodies. The same local name in two databases is kept. A repeated full identity is rejected. Its content-addressed bundle ID covers the PWA shell generation and the exact V2 index, including every Pack digest, so a content-only game update also creates a new installation identity.
-
-PokeMan is an external consumer of this generic artifact contract. This repository does not ship a PokeMan-specific staging path or product entry.
-
-## 可选的离线冷启动交付
-
-实验性功能，见[设计与验证范围](../../doc/20-modules/pwa-host/offline-cold-start.md#implementation)及 [ADR 0040](../../doc/decisions/0040-pwa-offline-cold-start.md)。通用构建保持最小文件集。消费项目需要离线启动时，在完成自有 HTML、脚本、manifest、图标等文件后调用一次封版函数。
+产品确定安装内容、顺序、分发范围和目标设备，框架负责写包、校验、身份绑定及可恢复安装。产品可以把项目已有的源清单、数据库导出器和模块交给构建器。
 
 ```js
-import { buildPwaBundle, finalizeOfflineRelease } from "./scripts/build-bundle.mjs";
+import { buildPwaBundle, finalizeOfflineRelease, verifyPwaRelease } from "@loomrealm/pwa/build";
+import { readFile } from "node:fs/promises";
 
-const product = await buildPwaBundle({ bundlePath, outputDir, appId, basePath });
-await writeShell(outputDir); // 消费项目提供。沿用默认首页时省略。
-await finalizeOfflineRelease({
-  product,
-  release: 12,
-  assets: ["bootstrap.js", "manifest.json", "icons/icon-192.png?v=12", "icons/icon-512.png?v=12"],
+const product = await buildPwaBundle({
+  appId: "example", basePath: "/pwa/example/", outputDir: "./dist/pwa/example",
+  payload: {
+    formatVersion: 1,
+    gameEntryText: await readFile("./game.json", "utf8"),
+    launchManifestText: await readFile("./launch.json", "utf8"),
+    presentation: { formatVersion: 1, scripts: [], styles: [] },
+    executables: [{ logicalModule: "main.mjs", mime: "text/javascript", file: "./main.mjs" }],
+    content: [{
+      databasePath: "Game", kind: "resource", namespace: "resource.maps",
+      key: "world.bin", mime: "application/octet-stream", file: "./world.bin"
+    }]
+  }
 });
+console.log(product.statistics);
+// 若产品另有首页、入口和图标，在此写入 product.outputDir，并在 assets 列出依赖。
+await finalizeOfflineRelease({ product, release: 1, assets: [] });
+await verifyPwaRelease(product.outputDir);
 ```
 
-- `product` 原样传递，也可用 CLI 最后一行的 JSON。仅默认首页传 `assets: []`。框架自动纳入最终首页及 Window、Session、Runner 脚本，所有其他必需静态依赖按真实相对 URL 列出。没有运行时开关或业务就绪回调。
-- 每个 scope 的 `release` 为单调递增的正安全整数。外壳或内容变化及回滚都用更高序号。默认封版仅原子替换 `installation-launch.json`。一次构建目录只允许一个发布者写入，失败时停止发布，勿部署未封版的中间目录。
-- 同源 HTTPS 或本机可信环境，以真实 MIME、静态 200 和无跳转方式部署。保留 JSON 原始字节，launch 与外壳不得使用 `private` / `no-store`，只允许按内容编码变化。普通交付也要求 launch 正常可读。受控启动不请求 `generation.json`。
-- 首次必须联网安装并成功投影。运行时换代会改变包身份，需预留完整下载和双版本空间。只改外壳时可复用同一安装。离线恢复依赖 SW、Cache Storage、IndexedDB 和 OPFS 仍可用。换代下载完成后需关闭旧窗口，首次离线试运行须主动确认。
+- `payload` 和 `bundlePath` 二选一。前者的 `content`、`executables` 接受同步或异步可迭代对象。文件输入为 JSON 描述符，`file` 相对描述符目录解析。直接传对象时相对当前工作目录解析。
+- 每项提供一个来源。可用 `file`、产出 Uint8Array 的 `stream` 或其工厂。Content 也接受 `body: Uint8Array` 或 `encoding: "base64"` 配合规范 Base64 字符串。模块也接受 `source` 字符串。大资源推荐使用文件或流。描述符中的内联值会驻留内存。
+- `validatePwaBundlePayload` 对数组形式做同步结构检查。构建时逐项检查输入，拒绝重复模块和重复的完整 Content 身份。同名键可出现在不同数据库。构建暂存完成并核验后再替换专用输出目录。一次只允许一个写入者。
+- `statistics` 返回 `logicalBytes`、`packBytes`、`largestObjectBytes`、`packCount`、`contentCount`、`executableCount`。产品自行决定是否在发布流程中使用这些数据。框架不按容量、条数或模块数拒绝发布。
+- `readPwaRelease(outputDir)` 读取交付身份及校验后的索引和外壳描述页。`verifyPwaRelease(outputDir)` 进一步检查 Pack、对象引用范围和已封版外壳文件。浏览器还会验证对象摘要、结构化内容与模块依赖，并执行 Launcher PREPARE。构建检查不能证明游戏已可以运行。
 
-### V2 安装和静态托管
+也可在仓库根目录调用 CLI，末行 JSON 为完整构建结果，含封版需要的回执。
 
-普通交付和离线封版使用同一份 V2 产物。构建器在 Node 端将源素材转成二进制，浏览器只下载以下文件和产品外壳。
+```sh
+npm run build:bundle -w @loomrealm/pwa -- --bundle ./input.json --app-id example --base-path /pwa/example/
+```
 
-- `installation-launch.json` 绑定索引摘要、长度、Pack 总字节数和 presentation。
-- `installation-index.json` 使用 `application/json`，包含清单和对象索引，最大 16 MiB。
-- `packs/<sha256>.bin` 使用 `application/octet-stream`，同源静态 GET 直接返回 200。允许透明 HTTP 压缩，摘要覆盖解压后的字节。
+CLI 中相对路径以 npm 脚本工作目录 `apps/pwa` 为准。默认输出到 `apps/pwa/dist/staging/pwa/<app-id>/`，可用 `--output-dir` 指定专用目录。
 
-发布整个构建结果，不再传 `bundleParts`，也无需配置 HTTP Range。先部署 Pack 和索引，再切换 launch，避免同一版本混用不同产物。更新检查与冒烟脚本应逐个核对索引引用的文件。浏览器将已校验的 Pack 直接保存在安装目录，重启后可恢复。旧版与新版分别占用磁盘空间。
+## 外壳、托管与恢复
 
-详见 [V2 下载、续传及原子发布](../../doc/20-modules/pwa-host/bundle-download.md)。
+- 只需在线交付时可省略封版。需要离线冷启动时，产品先写完外壳，再调用 `finalizeOfflineRelease`。框架包括最终首页和三个入口脚本。其余资源列出准确相对 URL，含必要查询串。常见扩展名自动推导类型，其他文件可传 `{ path: "info.custom", mime: "text/plain" }`。相同版本只能对应同一内容，线上回滚也应使用更高的 `release`。
+- 以 HTTPS 或可信本机地址托管整个目录。保持 launch 和索引原始字节，JSON 使用 `application/json`，Pack 使用 `application/octet-stream`，静态 GET 返回 200。避免重定向和个性化缓存。发布前核验完整目录，以一致快照切换，失败时保留原目录。仓库 staging 脚本读取产品提供的 `PWA_BASE_PATH`，Nginx 健康检查使用 `/__health`。
+- 产品通过 [外壳接口](../../doc/20-modules/pwa-host/product-shell.md) 决定更新、激活、恢复、授权、路由与文案。已有可用版本时默认继续运行。完整离线保证和切代要求见[离线冷启动](../../doc/20-modules/pwa-host/offline-cold-start.md)。本次内部版本直接切换格式，未实现旧包和旧存储迁移。

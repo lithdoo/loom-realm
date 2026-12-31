@@ -146,6 +146,27 @@ test("ordinary entries and metadata use one immutable logical snapshot", async (
   } finally { await f.cleanup(); }
 });
 
+test("cancelling a partial stream iterator does not poison the database", async () => {
+  const f = await fixture();
+  try {
+    const payload = Buffer.alloc(256 * 1024, 1);
+    await writeFile(join(f.root, "[resource]图片", "图标", "药水.png"), payload);
+    const db = await openFsdb({ root: f.parent, path: "游戏数据" });
+    try {
+      const resource = listFsdbEntries(db).find((entry) => entry.identity.kind === "resource");
+      const read = () => openFsdbObject(db, resource.identity, new AbortController().signal);
+      const first = await read();
+      try {
+        for await (const chunk of first.stream) { assert.ok(chunk.length < payload.length); break; }
+      } finally { await first.close(); }
+      assert.equal(db.state, "open");
+      const second = await read();
+      try { assert.deepEqual(await bytes(second.stream), payload); }
+      finally { await second.close(); }
+    } finally { await db.close(); }
+  } finally { await f.cleanup(); }
+});
+
 test("validation, abort, source drift, and close drain fail closed", async () => {
   const f = await fixture();
   try {

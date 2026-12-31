@@ -5,21 +5,34 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
+import { isolatedContext } from "./helpers/chromium.mjs";
 import { parseLaunch } from "../src/offline-format.mjs";
 import { build } from "./helpers/offline-product.mjs";
+import { validateProductShell } from "../scripts/product-shell.mjs";
 
-test("production bundle pins one launch, confirms a projection and cold-starts after Chromium exits", { timeout: 120000 }, async t => {
+test("PWA shell routes are scoped and keep protocol paths private", () => {
+  assert.deepEqual(validateProductShell({ routes: ["map/world", "home/"] }).routes, ["map/world", "home/"]);
+  for (const route of ["../other", "/other", "%2e%2e/other", "_lr/a", "packs/pack.bin", "indexes/x",
+    "session-worker.js", "installation-launch.json", "a?lr-trial=1", "a%2fb", "https://example.org/"]) {
+    assert.throws(() => validateProductShell({ routes: [route] }));
+  }
+  assert.throws(() => validateProductShell({ recovery: { retry: 12 } }));
+});
+
+async function coldSite(t, { persistent = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "lr-cold-"));
   const profile = join(root, "profile");
   const requests = [], attempts = [];
   const products = {};
-  let context, failure, rejectBundle = false;
+  let context;
+  const faults = {};
   const server = createServer(async (req, res) => {
     const [, id, ...paths] = new URL(req.url, "http://localhost").pathname.split("/");
     const file = paths.join('/');
     requests.push(req.url);
-    if (file === "installation-index.json" && rejectBundle) return res.writeHead(503).end();
-    if (file === "installation-launch.json" && failure) return failure(res);
+    if (file === "installation-index.json" && faults.rejectBundle) return res.writeHead(503).end();
+    if (file === "installation-launch.json" && faults.failure) return faults.failure(res);
+    if (id === "observer") return res.writeHead(200, { "Content-Type": "text/html" }).end("<!doctype html>");
     try {
       const data = await readFile(join(products[id].outputDir, file || "index.html"));
       res.writeHead(200, { "Cache-Control": "no-cache", "Content-Type": file?.endsWith(".js") ? "text/javascript" :
@@ -41,8 +54,9 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
     await rm(root, { recursive: true, force: true, maxRetries: 4 });
   });
   async function start(offline = false) {
-    context = await chromium.launchPersistentContext(profile, { headless: true, offline });
+    context = persistent ? await chromium.launchPersistentContext(profile, { headless: true, offline }) : await isolatedContext({ offline });
     context.on("request", req => attempts.push(req.url()));
+    return context;
   }
   const count = path => requests.filter(req => req.endsWith(path)).length;
   async function open(path, mode, shell, title) {
@@ -71,9 +85,24 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
       throw error;
     }
   }
-  products.a = await build(root, "a", 1, "one");
+  async function reconnect() {
+    await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
+    await context.setOffline(false);
+  }
+  function verifyPrivateMetadata() {
+    assert.equal(count("generation.json"), 0);
+    assert.equal(attempts.some(url => url.endsWith("generation.json")), false);
+  }
+  return { root, products, origin, attempts, count, faults, start, open, disconnect, reconnect, verifyPrivateMetadata };
+}
+
+test("production bundle pins one launch, confirms a projection and cold-starts after Chromium exits", { timeout: 120000 }, async t => {
+  const { root, products, origin, attempts, count, faults, start, open, disconnect, reconnect, verifyPrivateMetadata } =
+    await coldSite(t, { persistent: true });
+  const options = { shell: { routes: ["world/play"], recovery: { failed: "Test <offline> & repair" } } };
+  products.a = await build(root, "a", 1, "one", options);
   products.b = await build(root, "b", 0, "plain");
-  await start();
+  let context = await start();
   const plain = await open("/b/", "plain", 0, "plain");
   assert.equal(count("installation-launch.json"), 1);
   const first = await open("/a/", "confirmed", 1, "one");
@@ -81,24 +110,28 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.equal(count("installation-index.json"), 2);
   assert.notEqual(plain.installationId, first.installationId);
   await first.page.evaluate(() => localStorage.clear());
-  const second = await open("/a/index.html", "confirmed", 1, "one");
+  const second = await open("/a/index.html?lang=zh", "local", 1, "one");
+  assert.equal(await second.page.evaluate(() => location.search), "?lang=zh");
+  assert.equal(await second.page.evaluate(() => !!customElements.get("lr-demo-panel")), false);
   const cross = await plain.page.evaluate(async id => (await fetch("./_lr/internal/executables/" + id + "/demo.mjs")).status, first.installationId);
   assert.equal(cross, 404);
   assert.equal(await plain.page.evaluate(async id =>
     (await fetch("./_lr/v1/games/" + id + "/manifest")).status, first.installationId), 404);
   assert.equal(second.installationId, first.installationId);
-  assert.equal(count("installation-launch.json"), 3);
+  assert.equal(count("installation-launch.json"), 2); // Local start requires no update check.
   assert.equal(count("installation-index.json"), 2);
-  failure = res => res.writeHead(503).end();
-  await open("/a/", "failed");
-  assert.equal(count("installation-launch.json"), 4);
-  failure = res => res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
-  await open("/a/", "failed");
-  failure = res => res.writeHead(200, { "Content-Type": "application/json" }).flushHeaders();
-  await open("/a/", "local", 1, "one");
-  failure = res => res.destroy();
-  assert.equal((await open("/a/", "local", 1, "one")).installationId, first.installationId);
-  failure = undefined;
+  faults.failure = res => res.writeHead(503).end();
+  const unavailable = await open("/a/?lr-update=1", "failed");
+  assert.equal(await unavailable.page.locator("p").textContent(), "Test <offline> & repair");
+  assert.equal(await unavailable.page.locator("script, offline").count(), 0);
+  assert.equal(count("installation-launch.json"), 3);
+  faults.failure = res => res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
+  await open("/a/?lr-update=1", "failed");
+  faults.failure = res => res.writeHead(200, { "Content-Type": "application/json" }).flushHeaders();
+  await open("/a/?lr-update=1", "local", 1, "one");
+  faults.failure = res => res.destroy();
+  assert.equal((await open("/a/?lr-update=1", "local", 1, "one")).installationId, first.installationId);
+  faults.failure = undefined;
   const cdp = await context.newCDPSession(first.page);
   await cdp.send("Network.clearBrowserCache");
   await cdp.send("ServiceWorker.enable");
@@ -106,42 +139,80 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   await context.close();
   attempts.length = 0;
   await disconnect();
-  await start(true);
-  const cold = await open("/a/", "local", 1, "one");
+  context = await start(true);
+  const cold = await open("/a/world/play?lang=en", "local", 1, "one");
+  assert.equal(await cold.page.evaluate(() => location.pathname + location.search), "/a/world/play?lang=en");
   assert.equal(cold.installationId, first.installationId);
   assert.notEqual(cold.sessionEpoch, first.sessionEpoch);
   assert.equal(await cold.page.evaluate(async () => (await fetch("./icon.png?v=123")).text()), "fixture");
   assert.equal(await cold.page.evaluate(async () => (await fetch("./manifest.json")).text()), "{}");
   assert.equal(attempts.some(url => url.endsWith("installation-index.json")), false);
-  await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
-  await context.setOffline(false);
-  products.a = await build(root, "a", 2, "one");
-  const shell = await open("/a/", "confirmed", 2, "one");
+  await reconnect();
+  products.a = await build(root, "a", 2, "one", options);
+  const deferred = await open("/a/", "local", 1, "one");
+  assert.equal(await deferred.page.locator("button").count(), 0);
+  const cancelled = await deferred.page.evaluate(async () => {
+    const api = window.loomrealmPwa;
+    await api.checkForUpdate();
+    let cancellation;
+    const stop = api.subscribe(snapshot => {
+      if (snapshot.activity === "downloading" && !cancellation && api.pause()) cancellation = api.cancel();
+    });
+    try { await api.downloadUpdate(); }
+    catch (cause) { return [cause.name, await cancellation, api.getState().failure?.code]; }
+    finally { stop(); }
+  });
+  assert.deepEqual(cancelled, ["AbortError", true, "cancelled"]);
+  const offer = await deferred.page.evaluate(async () => {
+    const api = window.loomrealmPwa;
+    const states = [];
+    let paused = false;
+    const unsubscribe = api.subscribe(snapshot => {
+      states.push(snapshot.activity);
+      if (!paused && snapshot.activity === "downloading") paused = api.pause();
+      if (snapshot.activity === "paused") api.resume();
+    });
+    await api.checkForUpdate();
+    await api.downloadUpdate();
+    unsubscribe();
+    return { offer: api.getState().update, states, frozen: Object.isFrozen(api.getState()) };
+  });
+  assert.equal(offer.offer.release, 2);
+  assert.equal(offer.offer.status, "downloaded");
+  assert.equal(offer.offer.changesRuntime, false);
+  assert.equal(offer.frozen, true);
+  assert.ok(offer.states.includes("checking") && offer.states.includes("downloading") && offer.states.includes("paused"));
+  await deferred.page.evaluate(() => window.loomrealmPwa.activateUpdate());
+  await deferred.page.waitForFunction(() => document.documentElement.dataset.loomrealmOffline === "confirmed");
+  const shell = await open("/a/", "local", 2, "one");
   assert.equal(shell.installationId, first.installationId);
   assert.equal(count("installation-index.json"), 2);
-  products.a = await build(root, "a", 3, "two");
-  rejectBundle = true;
-  await open("/a/", "failed");
+  products.a = await build(root, "a", 3, "two", options);
+  faults.rejectBundle = true;
+  const failedUpdate = await open("/a/?lr-update=1", "failed");
+  assert.equal(await failedUpdate.page.evaluate(() => window.loomrealmPwa.getState().failure.operation), "installing");
   assert.equal((await open("/a/?lr-local=1", "local", 2, "one")).installationId, first.installationId);
-  rejectBundle = false;
+  faults.rejectBundle = false;
   const [updated, concurrent] = await Promise.all([
-    open("/a/", "confirmed", 3, "two"), open("/a/", "confirmed", 3, "two"),
+    open("/a/?lr-update=1", "confirmed", 3, "two"), open("/a/?lr-update=1", "confirmed", 3, "two"),
   ]);
   assert.equal(updated.installationId, concurrent.installationId);
   assert.equal(updated.serviceWorkerGeneration, first.serviceWorkerGeneration);
   assert.notEqual(updated.installationId, first.installationId);
   assert.equal(count("installation-index.json"), 7); // two installs, four attempts on 503, one shared success
   assert.equal(await cold.page.evaluate(async () => (await (await fetch("./installation-launch.json")).json()).offlineRelease.release), 1);
+  const rollback = await open("/a/?lr-previous=1&lang=fr", "local", 2, "one");
+  assert.equal(await rollback.page.evaluate(() => location.search), "?lang=fr");
   const release3 = products.a;
   const launchPath = join(release3.outputDir, "installation-launch.json");
   const raw = await readFile(launchPath, "utf8");
   const conflict = JSON.parse(raw);
   conflict.index.bytes += 1;
   await writeFile(launchPath, JSON.stringify(conflict) + "\n");
-  await open("/a/", "failed");
+  await open("/a/?lr-update=1", "failed");
   await writeFile(launchPath, raw);
   products.a = await build(root, "a", 0, "downgrade");
-  await open("/a/", "failed");
+  await open("/a/?lr-update=1", "failed");
   products.a = release3;
   await updated.page.evaluate(async () => {
     for (const name of await caches.keys()) if (name.includes("/3/")) await caches.delete(name);
@@ -149,14 +220,17 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   await disconnect();
   await context.setOffline(true);
   assert.equal((await open("/a/index.html", "local", 2, "one")).installationId, first.installationId);
-  await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
-  await context.setOffline(false);
+  await reconnect();
   products.a = await build(root, "a", 4, "next", { newRuntime: true });
   assert.notEqual(products.a.generation, first.serviceWorkerGeneration);
   const upgrade = await open("/a/", "local", 2, "one");
-  const update = upgrade.page.locator("button");
-  await update.click({ timeout: 10000 });
-  await upgrade.page.waitForFunction(() => document.querySelector("button")?.textContent.includes("关闭"), null, { timeout: 15000 });
+  await upgrade.page.evaluate(async () => {
+    const api = window.loomrealmPwa;
+    await api.checkForUpdate();
+    await api.downloadUpdate();
+    await api.activateUpdate();
+  });
+  assert.equal(await upgrade.page.evaluate(() => window.loomrealmPwa.getState().update.status), "waiting-for-close");
   await upgrade.page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration()).waiting?.state === 'installed', null, { timeout: 15000 });
   assert.equal(await upgrade.page.evaluate(() => window.__loomrealmPwa.serviceWorkerGeneration), first.serviceWorkerGeneration);
   const observer = await context.newPage();
@@ -181,23 +255,49 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   }, products.a.generation, { timeout: 15000, polling: 100 });
   await context.close();
   await disconnect();
-  await start(true);
+  context = await start(true);
   const pending = await open("/a/", "failed");
-  assert.equal(await pending.page.locator("a[href='?lr-trial=1']").count(), 1);
+  assert.equal(await pending.page.locator("a[href$='?lr-trial=1']").count(), 1);
   const trial = await open("/a/?lr-trial=1", "confirmed", 4, "next");
   assert.equal(trial.serviceWorkerGeneration, products.a.generation);
   assert.equal((await open("/a/", "local", 4, "next")).installationId, trial.installationId);
   assert.equal(count("installation-index.json"), 8);
-  await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
-  await context.setOffline(false);
+  await trial.page.evaluate(async installationId => {
+    // Remove physical objects to model browser eviction.
+    const root = await navigator.storage.getDirectory();
+    const product = await root.getDirectoryHandle("loomrealm-pwa-v3");
+    const installs = await product.getDirectoryHandle("installations");
+    const db = await new Promise((resolve, reject) => {
+      const q = indexedDB.open("loomrealm-pwa-installations-v4", 1);
+      q.onsuccess = () => resolve(q.result);
+      q.onerror = () => reject(q.error);
+    });
+    const record = await new Promise((resolve, reject) => {
+      const q = db.transaction("installations").objectStore("installations").get(installationId);
+      q.onsuccess = () => resolve(q.result);
+      q.onerror = () => reject(q.error);
+    });
+    db.close();
+    await installs.removeEntry(record.rootId, { recursive: true });
+  }, trial.installationId);
+  await open("/a/?lr-update=1", "failed");
+  verifyPrivateMetadata();
+});
+
+test("obsolete installation metadata preserves the release fence across reinstallation", async t => {
+  const { root, products, origin, start, open, verifyPrivateMetadata } = await coldSite(t);
+  const context = await start();
   // An incompatible installation layout requires online installation, but the
   // scope's release high-water mark must still reject a lower release.
   products.d = await build(root, "d", 1, "stale");
   const replacement = await build(root, "d", 2, "fresh");
   const { D } = await parseLaunch(await readFile(join(replacement.outputDir, "installation-launch.json"), "utf8"), "/d/");
-  await trial.page.evaluate(async digest => {
+  const observer = await context.newPage();
+  await observer.goto(origin + "/observer");
+  await observer.evaluate(async digest => {
     const db = await new Promise((resolve, reject) => {
-      const q = indexedDB.open("loomrealm-pwa-offline-v2", 1);
+      const q = indexedDB.open("loomrealm-pwa-offline-v3", 1);
+      q.onupgradeneeded = () => q.result.createObjectStore("scopes");
       q.onsuccess = () => resolve(q.result);
       q.onerror = () => reject(q.error);
     });
@@ -213,22 +313,21 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   products.d = replacement;
   const reinstalled = await open("/d/", "confirmed", 2, "fresh");
   assert.notEqual(reinstalled.installationId, "obsolete");
+  verifyPrivateMetadata();
+});
+
+test("a failed presentation cannot be confirmed or launched offline", async t => {
+  const { root, products, origin, start, open, disconnect, verifyPrivateMetadata } = await coldSite(t);
+  const context = await start();
   products.c = await build(root, "c", 1, "broken", { brokenView: true });
   const broken = await context.newPage();
   await broken.goto(origin + "/c/");
   await broken.waitForFunction(() => window.__loomrealmPwa?.ready &&
     document.documentElement.dataset.loomrealmPresentation === "failed");
   assert.equal(await broken.evaluate(() => document.documentElement.dataset.loomrealmOffline), "online");
+  assert.equal(await broken.evaluate(() => window.loomrealmPwa.getState().failure.code), "presentation");
   await disconnect();
   await context.setOffline(true);
   await open("/c/", "failed");
-  await trial.page.evaluate(async installationId => {
-    const root = await navigator.storage.getDirectory();
-    const product = await root.getDirectoryHandle("loomrealm-pwa-v2");
-    const installs = await product.getDirectoryHandle("installations");
-    await installs.removeEntry(installationId, { recursive: true });
-  }, trial.installationId);
-  await open("/a/", "failed");
-  assert.equal(count("generation.json"), 0);
-  assert.equal(attempts.some(url => url.endsWith("generation.json")), false);
+  verifyPrivateMetadata();
 });

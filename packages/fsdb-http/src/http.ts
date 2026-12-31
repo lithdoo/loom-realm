@@ -93,6 +93,7 @@ async function sendObject(req: IncomingMessage, res: ServerResponse, db: FsdbDat
       if (controller.signal.aborted) return;
       return errorResponse(res, db.state === "stale" || db.state === "closed" ? 503 : 500);
     }
+    if (controller.signal.aborted || req.aborted || res.destroyed) return;
     if (!lease) return errorResponse(res, 404);
     const currentEtag = etag(getFsdbSnapshotId(db), lease.descriptor.sourceTag);
     const decision = precondition(req, currentEtag);
@@ -115,6 +116,7 @@ async function sendObject(req: IncomingMessage, res: ServerResponse, db: FsdbDat
 }
 
 export async function dispatchFsdb(req: IncomingMessage, res: ServerResponse, db: FsdbDatabase, route: Route): Promise<void> {
+  if (req.aborted || res.destroyed) return;
   if (route.type === "outside") return errorResponse(res, 404);
   if (req.method !== "GET" && req.method !== "HEAD") return errorResponse(res, 405, true);
   if (db.state !== "open") return errorResponse(res, 503);

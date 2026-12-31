@@ -14,6 +14,7 @@ Fixtures must prove：
 - only Renderer → Subsystem exact `{ type:"viewport.state", width, height }` accepted；
 - positive safe integers accepted；fraction/zero/negative/unsafe/string rejected；
 - extra/missing fields、wrong type/direction、invalid JSON/representation reject before mutation；
+- 本地非法尺寸只拒绝本次调用，不写入载体。随后合法尺寸仍可在同一连接发送。
 - recognized invalid Viewport reports protocol family `viewport`；unknown/common profile error reports `profile`；
 - protocol terminal retires Data only, not Runtime/Frame/RenderDomain。
 

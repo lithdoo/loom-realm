@@ -12,8 +12,8 @@ import { projectHostraPreparedInstallation } from "../dist/prepared-installation
 
 const policy = Object.freeze({
   helloDeadlineMs: 1,
-  frameDeadlineMs: 1_000,
-  terminalCleanupDeadlineMs: 1,
+  frameDeadlineMs: 999,
+  terminalCleanupDeadlineMs: 300_001,
   terminationGraceMs: 1,
 });
 
@@ -201,9 +201,9 @@ for (const targetExtension of [".js", ".cjs", ".mjs"]) {
 test("PREPARE validates the exact Runner policy domain before filesystem work", async () => {
   for (const invalid of [
     { ...policy, helloDeadlineMs: 0 },
-    { ...policy, frameDeadlineMs: 999 },
-    { ...policy, frameDeadlineMs: 300_001 },
-    { ...policy, terminalCleanupDeadlineMs: 300_001 },
+    { ...policy, frameDeadlineMs: 0 },
+    { ...policy, frameDeadlineMs: 2_147_483_648 },
+    { ...policy, terminalCleanupDeadlineMs: 2_147_483_648 },
     { ...policy, terminationGraceMs: 2_147_483_648 },
   ]) {
     await assert.rejects(

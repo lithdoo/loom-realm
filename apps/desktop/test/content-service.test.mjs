@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdtemp, mkdir, rm, truncate, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -113,14 +115,12 @@ async function assertProblem(response, status, code) {
       CONTENT_NOT_FOUND: "Content Not Found",
       INSTALLATION_NOT_FOUND: "Installation Not Found",
       CONTENT_METHOD_NOT_ALLOWED: "Method Not Allowed",
-      CONTENT_TOO_LARGE: "Content Too Large",
       INSTALLATION_INCOMPLETE: "Installation Incomplete",
       DATABASE_UNAVAILABLE: "Database Unavailable",
       DATABASE_PATH_INVALID: "Invalid Database Path",
       DATABASE_INVALID: "Invalid Database",
       DATABASE_PATH_AMBIGUOUS: "Ambiguous Database Path",
       CONTENT_SCHEMA_INVALID: "Content Schema Invalid",
-      CONTENT_PRESSURE: "Too Many Requests",
     }[code],
     status,
     code,
@@ -176,6 +176,18 @@ test("prepared view serves deterministic manifest and the complete logical FSDB 
   assert.deepEqual(Buffer.from(await resource.arrayBuffer()), f.resourceBytes);
   assert.equal(resource.headers.get("content-type"), "image/png");
   assert.equal(resource.headers.get("x-loom-content-version"), hash(f.resourceBytes));
+});
+
+test("deep prepared input preserves canonical manifest bytes without recursive serialization", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const nested = "[".repeat(12_000) + '{"a":1,"z":2}' + "]".repeat(12_000);
+  const expected = '{"formatVersion":1,"initial":{"input":' + nested + ',"subsystem":"world"},"subsystems":[{"key":"world"}]}';
+  await writeFile(join(f.installationRoot, "game.json"), expected);
+  const prepared = await prepareHostraGame({ source: { installationRoot: f.installationRoot }, runnerPolicy });
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(prepared) });
+  t.after(() => service.close());
+  const access = service.access(service.createGrant({ permissions: ["manifest"], expiresAtUnixMs: Date.now() + 60_000 }));
+  assert.ok((await (await request(access, "/manifest")).text()) === expected);
 });
 
 test("bound Subsystem ContentClient reads records, groups, and resources from the real service", async (t) => {
@@ -256,11 +268,79 @@ test("trusted shell mints a document lifetime only for a real GET navigation", a
   const nonNavigation = await fetch(service.shell);
   assert.equal(nonNavigation.status, 404);
   assert.equal(bootstrapCount, 0);
+  const query = await shellRequest(new URL("?a=b", service.shell), { headers: navigationHeaders });
+  assert.equal(query.status, 400);
+  assert.equal(bootstrapCount, 0);
 
   const get = await shellRequest(service.shell, { headers: navigationHeaders });
   assert.equal(get.status, 200);
   assert.match(get.body, /loomrealm\.desktop\.renderer-bootstrap\/1/u);
   assert.equal(bootstrapCount, 1);
+});
+
+test("invalid bootstrap output aborts its document and leaves the listener usable", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const signals = [];
+  const service = await createDesktopContentService({
+    view: await prepareDesktopContentView(f.prepared),
+    trustedShell: {
+      entryScript: new Uint8Array(),
+      bootstrap(signal) {
+        signals.push(signal);
+        if (signals.length === 1) throw new Error("injected startup error");
+        return { cannotSerialize: 1n };
+      },
+    },
+  });
+  t.after(() => service.close());
+  for (let i = 0; i < 2; i++) {
+    const result = await shellRequest(service.shell, { headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" } });
+    assert.equal(result.status, 500);
+    assert.equal(signals[i].aborted, true);
+  }
+});
+
+test("service shutdown also retires partial HTTP requests and an externally closed listener", { timeout: 5000 }, async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  for (const external of [false, true]) {
+    const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+    t.after(() => service.close());
+    if (external) await new Promise((resolve) => service.server.close(resolve));
+    else {
+      const socket = connect(Number(service.origin.port), "127.0.0.1");
+      t.after(() => socket.destroy());
+      await new Promise((resolve, reject) => {
+        socket.once("error", reject);
+        socket.once("connect", () => socket.write("GET / HTTP/1.1\r\nHost: localhost\r\n", resolve));
+      });
+    }
+    await service.close();
+    assert.equal(service.view.state, "closed");
+  }
+});
+
+test("closing the service aborts pending navigation and releases its HTTP connection", { timeout: 5000 }, async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  let started;
+  const connected = new Promise((resolve) => { started = resolve; });
+  const service = await createDesktopContentService({
+    view: await prepareDesktopContentView(f.prepared),
+    trustedShell: {
+      entryScript: new Uint8Array(),
+      bootstrap(signal) {
+        started();
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      },
+    },
+  });
+  t.after(() => service.close());
+  const navigation = assert.rejects(shellRequest(service.shell, {
+    headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+  }));
+  await connected;
+  await service.close();
+  await navigation;
+  assert.equal(service.view.state, "closed");
 });
 
 test("authorization, route validation, method, HEAD, cache, and confidentiality semantics are closed", async (t) => {
@@ -297,14 +377,64 @@ test("authorization, route validation, method, HEAD, cache, and confidentiality 
   assert.equal(problem.includes(f.parent), false);
 });
 
-test("deployment limits and source drift map to bounded Content failures", async (t) => {
-  const f = await fixture(Buffer.alloc(1024 * 1024, 0x61)); t.after(() => f.cleanup());
-  const limitedView = await prepareDesktopContentView(f.prepared);
-  const limited = await createDesktopContentService({ view: limitedView, maxBodyBytes: 16 }); t.after(() => limited.close());
-  const limitedAccess = limited.access(limited.createGrant({ permissions: ["resources"], expiresAtUnixMs: Date.now() + 60_000 }));
-  await assertProblem(await request(limitedAccess, "/resources/resource.%E5%9B%BE%E5%83%8F/ui/icons/potion"), 413, "CONTENT_TOO_LARGE");
-  await limited.close();
+test("verified delivery crosses 64 MiB and cancellation does not poison the view", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const size = 64 * 1024 * 1024 + 1;
+  await truncate(join(f.resource, "ui", "icons", "potion.png"), size);
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const access = service.access(service.createGrant({ permissions: ["resources"], expiresAtUnixMs: Date.now() + 60_000 }));
+  const route = "/resources/resource.%E5%9B%BE%E5%83%8F/ui/icons/potion";
+  const partial = await request(access, route);
+  assert.equal(partial.status, 200);
+  await partial.body.cancel();
+  const response = await request(access, route);
+  assert.equal(response.status, 200);
+  assert.equal(Number(response.headers.get("content-length")), size);
+  const checksum = createHash("sha256");
+  let length = 0;
+  for await (const chunk of response.body) { checksum.update(chunk); length += chunk.length; }
+  assert.equal(length, size);
+  assert.equal(response.headers.get("x-loom-content-version"), "sha256:" + checksum.digest("hex"));
+});
 
+test("session leases survive sleep, remain scoped and cannot revive retired tokens", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const owner = new AbortController();
+  const live = service.createSessionGrant({ permissions: ["manifest"], lifetime: owner.signal });
+  const old = service.createSessionGrant({ permissions: ["manifest"], lifetime: owner.signal });
+  const activeAccess = service.access(live);
+  const retiredAccess = service.access(old);
+  service.revokeGrant(old);
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 48 * 60 * 60 * 1000);
+  assert.equal((await request(activeAccess, "/manifest")).status, 200);
+  assert.ok(live.expiresAtUnixMs > Date.now());
+  await assertProblem(await request(activeAccess, "/records/struct.%E8%A7%92%E8%89%B2/hero"), 403, "CONTENT_PERMISSION_DENIED");
+  await assertProblem(await request(retiredAccess, "/manifest"), 401, "CONTENT_AUTH_REQUIRED");
+  owner.abort();
+  await assertProblem(await request(activeAccess, "/manifest"), 401, "CONTENT_AUTH_REQUIRED");
+  assert.throws(() => service.access(live));
+  assert.throws(() => service.createSessionGrant({ permissions: ["manifest"], lifetime: owner.signal }));
+});
+
+test("group schema is validated across UTF-8 chunk boundaries and before HEAD", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const group = join(f.fsdbRoot, "[group]Tile");
+  const line = JSON.stringify({ value: "a".repeat(65524) + "每" });
+  await writeFile(join(group, "large.jsonl"), line + "\n" + line + "\n");
+  await writeFile(join(group, "bad.jsonl"), line + "\n\n" + line);
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const access = service.access(service.createGrant({ permissions: ["groups"], expiresAtUnixMs: Date.now() + 60_000 }));
+  assert.equal(await (await request(access, "/groups/group.Tile/large")).text(), line + "\n" + line + "\n");
+  assert.equal((await request(access, "/groups/group.Tile/bad", { method: "HEAD" })).status, 422);
+  await assertProblem(await request(access, "/groups/group.Tile/bad"), 422, "CONTENT_SCHEMA_INVALID");
+});
+
+test("source drift maps to bounded Content failures", async (t) => {
   const drift = await fixture(); t.after(() => drift.cleanup());
   const driftView = await prepareDesktopContentView(drift.prepared);
   const service = await createDesktopContentService({ view: driftView }); t.after(() => service.close());
@@ -317,16 +447,86 @@ test("deployment limits and source drift map to bounded Content failures", async
   await assertProblem(await request(access, "/records/struct.%E8%A7%92%E8%89%B2/hero"), 503, "DATABASE_UNAVAILABLE");
 });
 
-test("bounded concurrent admission reports 429 without corrupting the admitted read", async (t) => {
-  const f = await fixture(Buffer.alloc(8 * 1024 * 1024, 0x5a)); t.after(() => f.cleanup());
+test("concurrent authorized reads wait for resources and return complete bodies", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
   const view = await prepareDesktopContentView(f.prepared);
-  const service = await createDesktopContentService({ view, maxConcurrentRequests: 1 }); t.after(() => service.close());
+  const service = await createDesktopContentService({ view }); t.after(() => service.close());
   const access = service.access(service.createGrant({ permissions: ["resources"], expiresAtUnixMs: Date.now() + 60_000 }));
   const suffix = "/resources/resource.%E5%9B%BE%E5%83%8F/ui/icons/potion";
-  const [first, second] = await Promise.all([request(access, suffix), request(access, suffix)]);
-  assert.deepEqual([first.status, second.status].sort((a, b) => a - b), [200, 429]);
-  const success = first.status === 200 ? first : second;
-  const rejected = first.status === 429 ? first : second;
-  await assertProblem(rejected, 429, "CONTENT_PRESSURE");
-  assert.equal((await success.arrayBuffer()).byteLength, f.resourceBytes.length);
+  await Promise.all(Array.from({ length: 70 }, async () => {
+    const response = await request(access, suffix);
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), f.resourceBytes);
+  }));
+});
+
+// Dispatch in one turn to fill the read window deterministically. Actual TCP
+// clients can reorder requests or limit simultaneous connections themselves.
+function dispatch(service, access, suffix = "/manifest") {
+  const req = Object.assign(new EventEmitter(), {
+    method: "GET", url: pathFor(access, suffix).pathname, resume() {},
+    headers: { authorization: "Bearer " + access.token },
+  });
+  const completed = new Promise((resolve) => {
+    const res = Object.assign(new EventEmitter(), {
+      setHeader() {},
+      destroy() { this.destroyed = true; resolve("cancelled"); },
+      end() { this.writableEnded = true; resolve(this.statusCode); },
+    });
+    service.server.emit("request", req, res);
+  });
+  return { completed, cancel: () => req.emit("aborted") };
+}
+
+test("waiting Content reads preserve FIFO, drop cancellations and recheck expiry", { timeout: 5000 }, async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const now = Date.now();
+  const grant = (expiresAtUnixMs = now + 60_000) => service.createGrant({ permissions: ["manifest", "records"], expiresAtUnixMs });
+  const active = service.access(grant());
+  const revoked = grant();
+  const order = [];
+  const readers = Array.from({ length: 64 }, () =>
+    dispatch(service, active, "/records/struct.%E8%A7%92%E8%89%B2/hero").completed.then((status) => {
+      assert.equal(status, 200);
+      order.push("record");
+    }));
+  const first = dispatch(service, active);
+  const dropped = dispatch(service, active);
+  const stale = dispatch(service, service.access(revoked));
+  const expires = dispatch(service, service.access(grant(now + 1000)));
+  const last = dispatch(service, active);
+  t.mock.method(Date, "now", () => now + 2000);
+  dropped.cancel();
+  service.revokeGrant(revoked);
+  const results = await Promise.all([first, dropped, stale, expires, last].map(({ completed }, index) =>
+    completed.then((status) => { if (status !== "cancelled") order.push(index); return status; })));
+  await Promise.all(readers);
+  assert.deepEqual(results, [200, "cancelled", "cancelled", 401, 200]);
+  assert.equal(order[0], "record");
+  assert.deepEqual(order.filter((value) => typeof value === "number"), [0, 3, 4]);
+});
+
+test("closing Content releases both readers and pending waiters", { timeout: 5000 }, async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const access = service.access(service.createSessionGrant({ permissions: ["manifest"], lifetime: new AbortController().signal }));
+  const requests = Array.from({ length: 70 }, () => dispatch(service, access).completed);
+  await service.close();
+  assert.ok((await Promise.all(requests)).every((status) => status === "cancelled"));
+  assert.equal(service.view.state, "closed");
+});
+
+test("a fixed grant expiring during verification cannot receive the verified body", async (t) => {
+  const f = await fixture(); t.after(() => f.cleanup());
+  const service = await createDesktopContentService({ view: await prepareDesktopContentView(f.prepared) });
+  t.after(() => service.close());
+  const now = Date.now();
+  const access = service.access(service.createGrant({ permissions: ["records"], expiresAtUnixMs: now + 60_000 }));
+  const read = dispatch(service, access, "/records/struct.%E8%A7%92%E8%89%B2/hero");
+  await Promise.resolve(); // past admission, still waiting for the FSDB open
+  t.mock.method(Date, "now", () => now + 60_001);
+  assert.equal(await read.completed, 401);
 });

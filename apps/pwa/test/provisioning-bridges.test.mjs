@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import { RunnerDataProvisioner, RunnerSessionEventProvisioner } from "../dist/types/runtime-hosting.js";
 import { RunnerSessionEventsBinding } from "../dist/types/runner-session-events.js";
@@ -60,37 +61,31 @@ test("Window bridge ignores a timed-out late result and remains usable", async (
     bridge.close();
     channel.port2.close();
   });
-  let first;
-  channel.port2.addEventListener("message", (event) => {
-    if (first === undefined) { first = event.data; return; }
-    channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: event.data.requestId, sessionEpoch: "epoch-1", ok: true }));
-  });
-  channel.port2.start();
+  const received = once(channel.port2, "message");
   const timedOut = assert.rejects(
     bridge.request(windowRevoke("request-1", "connection-1")),
     /timed out/,
   );
-  while (first === undefined) await new Promise((resolve) => setTimeout(resolve, 0));
-  await timedOut;
+  const [[first]] = await Promise.all([received, timedOut]);
   channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: first.requestId, sessionEpoch: "epoch-1", ok: true }));
+  channel.port2.once("message", (request) => {
+    channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: request.requestId, sessionEpoch: "epoch-1", ok: true }));
+  });
   await bridge.request(windowRevoke("request-2", "connection-2"));
 });
 
 test("Window bridge cancellation fences a late result without closing the bridge", async () => {
   const channel = new MessageChannel();
   const bridge = new SessionWindowBridge(channel.port1, "epoch-1", 1_000);
-  const received = [];
-  channel.port2.addEventListener("message", (event) => received.push(event.data));
-  channel.port2.start();
   const controller = new AbortController();
   const cancelled = bridge.request(windowRevoke("request-cancelled", "connection-cancelled"), [], controller.signal);
-  while (received.length === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+  const [first] = await once(channel.port2, "message");
   controller.abort(new Error("superseded"));
   await assert.rejects(cancelled, /superseded/);
-  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: received[0].requestId, sessionEpoch: "epoch-1", ok: true }));
+  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: first.requestId, sessionEpoch: "epoch-1", ok: true }));
   const next = bridge.request(windowRevoke("request-current", "connection-current"));
-  while (received.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
-  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: received[1].requestId, sessionEpoch: "epoch-1", ok: true }));
+  const [second] = await once(channel.port2, "message");
+  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "install/result", requestId: second.requestId, sessionEpoch: "epoch-1", ok: true }));
   await next;
   bridge.close();
   channel.port2.close();
@@ -103,39 +98,33 @@ test("Runner provisioner rejects timeout, ignores its late ack, and correlates t
     provisioner.close();
     channel.port2.close();
   });
-  let first;
-  channel.port2.addEventListener("message", (event) => {
-    if (first === undefined) { first = event.data; return; }
-    channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: event.data.requestId, subsystemKey: "demo", connectionId: event.data.connectionId, ok: true }));
-  });
-  channel.port2.start();
+  const received = once(channel.port2, "message");
   const request = (requestId, connectionId) => Object.freeze({ formatVersion: 1, type: "data/revoke", requestId, subsystemKey: "demo", generation: 1, dataProfile: "data-v1", connectionId });
   const timedOut = assert.rejects(
     provisioner.revoke(request("request-1", "connection-1")),
     /timed out/,
   );
-  while (first === undefined) await new Promise((resolve) => setTimeout(resolve, 0));
-  await timedOut;
+  const [[first]] = await Promise.all([received, timedOut]);
   channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: first.requestId, subsystemKey: "demo", connectionId: first.connectionId, ok: true }));
+  channel.port2.once("message", (request) => {
+    channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: request.requestId, subsystemKey: "demo", connectionId: request.connectionId, ok: true }));
+  });
   await provisioner.revoke(request("request-2", "connection-2"));
 });
 
 test("Runner provisioner cancellation fences a late ack and permits rollback", async () => {
   const channel = new MessageChannel();
   const provisioner = new RunnerDataProvisioner(channel.port1, "demo", 1_000);
-  const received = [];
-  channel.port2.addEventListener("message", (event) => received.push(event.data));
-  channel.port2.start();
   const request = (requestId, connectionId) => Object.freeze({ formatVersion: 1, type: "data/revoke", requestId, subsystemKey: "demo", generation: 1, dataProfile: "data-v1", connectionId });
   const controller = new AbortController();
   const cancelled = provisioner.revoke(request("request-cancelled", "connection-cancelled"), controller.signal);
-  while (received.length === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+  const [first] = await once(channel.port2, "message");
   controller.abort(new Error("superseded"));
   await assert.rejects(cancelled, /superseded/);
-  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: received[0].requestId, subsystemKey: "demo", connectionId: received[0].connectionId, ok: true }));
+  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: first.requestId, subsystemKey: "demo", connectionId: first.connectionId, ok: true }));
   const next = provisioner.revoke(request("request-current", "connection-current"));
-  while (received.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
-  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: received[1].requestId, subsystemKey: "demo", connectionId: received[1].connectionId, ok: true }));
+  const [second] = await once(channel.port2, "message");
+  channel.port2.postMessage(Object.freeze({ formatVersion: 1, type: "data/result", requestId: second.requestId, subsystemKey: "demo", connectionId: second.connectionId, ok: true }));
   await next;
   provisioner.close();
   channel.port2.close();
@@ -163,22 +152,14 @@ function eventResult(request, overrides = {}) {
   });
 }
 
-async function nextMessage(messages, count) {
-  while (messages.length < count) await new Promise((resolve) => setTimeout(resolve, 0));
-  return messages[count - 1];
-}
-
 test("Session Events provisioner requires an exact ack and permits a fresh retired binding", async () => {
   const channel = new MessageChannel();
   const provisioner = new RunnerSessionEventProvisioner(channel.port1, "demo", 1_000);
-  const messages = [];
-  channel.port2.addEventListener("message", (event) => messages.push(event.data));
-  channel.port2.start();
 
   const firstPort = new MessageChannel();
   const first = eventInstall(1);
   const installed = provisioner.install(first, firstPort.port1);
-  const receivedFirst = await nextMessage(messages, 1);
+  const [receivedFirst] = await once(channel.port2, "message");
   channel.port2.postMessage(eventResult(receivedFirst));
   await installed;
 
@@ -192,7 +173,7 @@ test("Session Events provisioner requires an exact ack and permits a fresh retir
   const replacementPort = new MessageChannel();
   const replacement = eventInstall(3);
   const replaced = provisioner.install(replacement, replacementPort.port1);
-  const receivedReplacement = await nextMessage(messages, 2);
+  const [receivedReplacement] = await once(channel.port2, "message");
   channel.port2.postMessage(eventResult(receivedReplacement));
   await replaced;
 
@@ -206,14 +187,11 @@ test("Session Events provisioner requires an exact ack and permits a fresh retir
 test("Session Events provisioner fences wrong and late results plus reused identities", async () => {
   const channel = new MessageChannel();
   const provisioner = new RunnerSessionEventProvisioner(channel.port1, "demo", 1_000);
-  const messages = [];
-  channel.port2.addEventListener("message", (event) => messages.push(event.data));
-  channel.port2.start();
 
   const firstPort = new MessageChannel();
   const first = eventInstall(1, "stale");
   const pending = provisioner.install(first, firstPort.port1);
-  const received = await nextMessage(messages, 1);
+  const [received] = await once(channel.port2, "message");
   channel.port2.postMessage(eventResult(received, { bindingId: "wrong-binding" }));
   await assert.rejects(pending, /Invalid Session Events result/);
 
@@ -245,22 +223,19 @@ test("Session Events provisioner fences wrong and late results plus reused ident
 test("Session Events provisioner abort and close settle pending installs without accepting late acks", async () => {
   const channel = new MessageChannel();
   const provisioner = new RunnerSessionEventProvisioner(channel.port1, "demo", 1_000);
-  const messages = [];
-  channel.port2.addEventListener("message", (event) => messages.push(event.data));
-  channel.port2.start();
 
   const controller = new AbortController();
   const abortedPort = new MessageChannel();
   const request = eventInstall(1, "abort");
   const pending = provisioner.install(request, abortedPort.port1, controller.signal);
-  const received = await nextMessage(messages, 1);
+  const [received] = await once(channel.port2, "message");
   controller.abort(new Error("superseded"));
   await assert.rejects(pending, /superseded/);
   channel.port2.postMessage(eventResult(received));
 
   const closePort = new MessageChannel();
   const closing = provisioner.install(eventInstall(2, "close"), closePort.port1);
-  await nextMessage(messages, 2);
+  await once(channel.port2, "message");
   provisioner.close();
   await assert.rejects(closing, /provisioning closed/);
 
@@ -289,9 +264,12 @@ test("production PWA Runner controller replaces a dedicated Event port on the sa
   const first = await install(1, "a");
   await runner.initial;
   const seen = [];
-  const old = await runner.client.subscribe(["replacement"], (event) => seen.push(event.type));
+  const deliveries = new EventEmitter();
+  const receive = (event) => { seen.push(event.type); deliveries.emit("event"); };
+  const old = await runner.client.subscribe(["replacement"], receive);
+  const before = once(deliveries, "event");
   await runner.client.publish("replacement", "before-loss", null);
-  await nextMessage(seen, 1);
+  await before;
 
   await first.served.close();
   assert.deepEqual(await old.closed, { reason: "binding-terminal" });
@@ -303,11 +281,12 @@ test("production PWA Runner controller replaces a dedicated Event port on the sa
 
   const second = await install(2, "b");
   await runner.client.publish("replacement", "no-replay-without-fresh-subscription", null);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  // A completed subscription is an ordered round trip on the new binding.
+  const fresh = await runner.client.subscribe(["replacement"], receive);
   assert.deepEqual(seen, ["before-loss"]);
-  const fresh = await runner.client.subscribe(["replacement"], (event) => seen.push(event.type));
+  const after = once(deliveries, "event");
   await runner.client.publish("replacement", "after-replacement", null);
-  await nextMessage(seen, 2);
+  await after;
   assert.deepEqual(seen, ["before-loss", "after-replacement"]);
 
   fresh.close();
@@ -317,7 +296,7 @@ test("production PWA Runner controller replaces a dedicated Event port on the sa
   hub.terminate();
 });
 
-test("Session Events PWA currentness remains bounded across 1000+ replacements and fences generation one", async () => {
+async function exerciseReplacements(t, generations) {
   const provisioning = new MessageChannel();
   const host = new RunnerSessionEventProvisioner(provisioning.port1, "demo", 1_000);
   const runner = new RunnerSessionEventsBinding(provisioning.port2, "demo");
@@ -325,40 +304,41 @@ test("Session Events PWA currentness remains bounded across 1000+ replacements a
   let current = null;
   let firstRequest = null;
 
-  for (let generation = 1; generation <= 1001; generation += 1) {
+  t.after(async () => {
+    await runner.close();
+    host.close();
+    await current?.close();
+    hub.terminate();
+  });
+  for (let generation = 1; generation <= generations; generation += 1) {
     const events = new MessageChannel();
-    const served = serveSessionEventCarrier(
+    current = serveSessionEventCarrier(
       hub.createBinding("demo"),
       createSessionEventMessagePortCarrier(events.port1),
     );
     const request = eventInstall(generation, `cycle-${generation}`);
     await host.install(request, events.port2);
     firstRequest ??= request;
-    if (generation < 1001) {
-      await served.close();
+    if (generation < generations) {
+      const lifetime = await runner.client.subscribe(["x"], () => {});
+      await current.close();
       host.retire(request.bindingId);
-      while (runner.client.isBound) await new Promise((resolve) => setTimeout(resolve, 0));
-    } else {
-      current = { served, request };
+      assert.deepEqual(await lifetime.closed, { reason: "binding-terminal" });
+      assert.equal(runner.client.isBound, false);
     }
   }
 
   const stalePort = new MessageChannel();
-  const staleResult = new Promise((resolve) => {
-    const listener = (event) => {
-      if (event.data?.requestId !== firstRequest.requestId) return;
-      provisioning.port1.removeEventListener("message", listener);
-      resolve(event.data);
-    };
-    provisioning.port1.addEventListener("message", listener);
-  });
+  t.after(() => stalePort.port2.close());
+  const staleResult = once(provisioning.port1, "message");
   provisioning.port1.postMessage(Object.freeze({ ...firstRequest, port: stalePort.port1 }), [stalePort.port1]);
-  assert.equal((await staleResult).ok, false);
+  const [reply] = await staleResult;
+  assert.equal(reply.requestId, firstRequest.requestId);
+  assert.equal(reply.ok, false);
   await runner.client.publish("x", "fresh-still-current", null);
+}
 
-  await runner.close();
-  host.close();
-  await current.served.close();
-  stalePort.port2.close();
-  hub.terminate();
-});
+test("Session Events PWA rejects generation one after successive replacements",
+  (t) => exerciseReplacements(t, 3));
+test("[stability] Session Events PWA currentness remains bounded across 1000+ replacements and fences generation one",
+  (t) => exerciseReplacements(t, 1001));

@@ -18,7 +18,7 @@ import {
   sameServiceWorkerGeneration,
   type PwaRunnerDataResultV1,
 } from "./bootstrap-protocol.js";
-import { createMessagePortCarrier } from "./message-port-carrier.js";
+import { createDataPortCarrier, createMessagePortCarrier } from "./message-port-carrier.js";
 import { RunnerSessionEventsBinding } from "./runner-session-events.js";
 
 interface DataTuple { readonly subsystemKey: string; readonly generation: number; readonly dataProfile: string }
@@ -67,7 +67,7 @@ class RunnerDataBinding {
       }
       this.seen.add(request.requestId);
       const tuple = Object.freeze({ subsystemKey: this.subsystemKey, generation: request.generation, dataProfile: request.dataProfile });
-      this.current = { tuple, connectionId: request.connectionId, carrier: createMessagePortCarrier(request.port), delivered: false };
+      this.current = { tuple, connectionId: request.connectionId, carrier: createDataPortCarrier(request.port), delivered: false };
       const waiter = this.waiter;
       if (waiter !== null && !waiter.signal.aborted) { this.waiter = null; this.current.delivered = true; waiter.resolve(Object.freeze({ carrier: this.current.carrier, generation: tuple.generation, dataProfile: tuple.dataProfile })); }
       this.reply(request.requestId, request.connectionId, true);

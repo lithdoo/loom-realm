@@ -18,11 +18,10 @@ Business Definition 只通过 `@loomrealm/subsystem` 使用 required `scope.even
 
 ## Gates
 
-```text
-npm run build:session-events-stack
-npm run test:session-events:packages
-npm run test:session-events:qualification:run
-npm run test:session-events:qualification
+在仓库根目录验证 Session Events、子系统、Main、Hostra 启动器和 PWA 的事件传递。涉及桌面应用变更时，可在同一条命令中增加 `desktop`。
+
+```sh
+npm run test:scope -- session-events
 ```
 
 Qualification/currentness 遵循 [subject 与 staleness 规则](../../30-development/qualification.md)。

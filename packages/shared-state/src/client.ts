@@ -14,6 +14,7 @@ import type {
 
 interface AttachedBinding {
   readonly generation: number;
+  readonly waiters: Set<() => void>;
   readonly binding: SharedStatePhysicalBinding;
 }
 
@@ -62,7 +63,7 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
       throw new TypeError("Invalid Shared State physical binding");
     }
     this.detach();
-    const attached = Object.freeze({ generation: ++this.generation, binding });
+    const attached = Object.freeze({ generation: ++this.generation, binding, waiters: new Set<() => void>() });
     this.current = attached;
     void binding.terminal.then(
       () => this.bindingTerminated(attached),
@@ -75,6 +76,10 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
     if (attached === null) return;
     this.current = null;
     this.generation += 1;
+    if (attached) {
+      for (const cancel of attached.waiters) cancel();
+      attached.waiters.clear();
+    }
     for (const [subscription, generation] of [...this.subscriptions]) {
       if (generation === attached.generation) subscription.bindingLost();
     }
@@ -128,8 +133,9 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
     let result: Promise<SharedStateCommit>;
     try {
       const attempt = attached.binding.commit(transaction);
-      dispatched = attempt.dispatched;
-      result = attempt.result;
+      dispatched = this.observe(attached, attempt.dispatched);
+      result = this.observe(attached, attempt.result);
+      void result.catch(() => undefined);
     } catch (error) {
       if (this.same(attached) && isSharedStateFailure(error)) throw error;
       throw unavailable();
@@ -137,17 +143,12 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
     try {
       await dispatched;
     } catch (error) {
-      void result.catch(() => undefined);
       if (!this.same(attached)) throw unavailable();
       if (isSharedStateFailure(error)) throw error;
       throw unavailable();
     }
     try {
-      const commit = await result;
-      if (!this.same(attached)) {
-        throw sharedStateError("OUTCOME_UNKNOWN", "Shared State commit outcome is unknown");
-      }
-      return commit;
+      return await result;
     } catch (error) {
       if (!this.same(attached)) {
         throw sharedStateError("OUTCOME_UNKNOWN", "Shared State commit outcome is unknown");
@@ -177,32 +178,54 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
         this.subscriptions.delete(wrapper);
         bindingSubscription?.close();
         queueMicrotask(() => {
-          try { listener(Object.freeze({ type: "terminal", reason: "binding-terminal" })); } catch {}
+          try {
+            void Promise.resolve(listener(Object.freeze({ type: "terminal", reason: "binding-terminal" })))
+              .catch(() => undefined);
+          } catch {}
         });
       },
     });
     try {
-      bindingSubscription = await attached.binding.subscribe(keys, (event) => {
+      bindingSubscription = await this.observe(attached, attached.binding.subscribe(keys, (event) => {
         if (!active || !this.same(attached)) return;
         try {
-          const returned = listener(event) as unknown;
+          return listener(event);
+        } catch {} finally {
           if (event.type === "terminal") wrapper.close();
-          return returned as void;
-        } catch {}
-      });
+        }
+      }), (late) => late.close());
     } catch (error) {
       active = false;
       if (!this.same(attached)) throw unavailable();
       if (isSharedStateFailure(error)) throw error;
       throw unavailable();
     }
-    if (!this.same(attached)) {
+    if (!active || !this.same(attached)) {
       active = false;
       bindingSubscription.close();
       throw unavailable();
     }
     this.subscriptions.set(wrapper, attached.generation);
     return wrapper;
+  }
+
+  // One terminal observer per binding. Completed calls leave no callback
+  // behind on a long-lived terminal promise. Detached calls never wait for
+  // a non-responsive transport or deliver its late subscription handles.
+  private observe<T>(attached: AttachedBinding, pending: Promise<T>, late?: (value: T) => void): Promise<T> {
+    const waiters = attached.waiters;
+    return new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(unavailable());
+      if (this.same(attached)) waiters.add(cancel);
+      else cancel();
+      void pending.then(
+        (value) => {
+          if (waiters.delete(cancel)) resolve(value);
+          else { try { late?.(value); } catch {} }
+        },
+        (error) => { if (waiters.delete(cancel)) reject(error); },
+      );
+    });
   }
 
   private admit(): AttachedBinding {
@@ -220,7 +243,7 @@ export class ReplaceableSharedStateClient implements SharedStateClient {
   ): Promise<T> {
     const attached = this.admit();
     try {
-      const result = await operation(attached.binding);
+      const result = await this.observe(attached, operation(attached.binding));
       if (!this.same(attached)) throw unavailable();
       return result;
     } catch (error) {

@@ -96,6 +96,27 @@ test("writer preserves enqueue order across Render messages", async () => {
   await subsystem.close();
 });
 
+test("synchronous carrier send and close failures terminate in-flight and queued sends", async () => {
+  const carrier = createWriterCarrier();
+  carrier.holdSend();
+  const peer = createSubsystemDataPeer({ binding: binding(carrier), handlers });
+  const send = () => peer.render.sendDomains({ type: "render.domains", domains: [] });
+  const first = send();
+  const second = send();
+  const third = send();
+  const cause = new Error("admission failed");
+  carrier.send = () => { throw cause; };
+  carrier.close = () => { throw new Error("close failed"); };
+  carrier.releaseSend();
+  assert.deepEqual(await first, { kind: "sent" });
+  const terminal = await peer.terminal;
+  assert.deepEqual(terminal, { kind: "carrier-lost", cause });
+  for (const result of await Promise.all([second, third, send()])) {
+    assert.deepEqual(result, { kind: "terminal", terminal });
+  }
+  carrier.closeNow();
+});
+
 test("send after terminal emits zero bytes", async () => {
   const carrier = createWriterCarrier();
   const subsystem = createSubsystemDataPeer({

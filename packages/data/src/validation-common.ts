@@ -113,6 +113,12 @@ export function array(
   label: string,
 ): readonly JsonValue[] {
   if (!Array.isArray(value)) fail(protocol, `${label} must be array`);
+  // Reject accessor and sparse members before a shape walk can read them.
+  if (Object.hasOwn(value, Symbol.iterator)) fail(protocol, `${label} cannot override iteration`);
+  for (let i = 0; i < value.length; i++) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, i);
+    if (!descriptor?.enumerable || !("value" in descriptor)) fail(protocol, `${label} requires dense data properties`);
+  }
   return value as readonly JsonValue[];
 }
 

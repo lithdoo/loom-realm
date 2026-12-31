@@ -64,6 +64,28 @@ test("presentation resource lifetime and caller cancellation both close reads", 
   }
 });
 
+test("an uncooperative resource provider cannot delay cancellation or return stale bytes", async () => {
+  for (const owner of ["caller", "lifetime"]) {
+    const lifetime = new AbortController();
+    const caller = new AbortController();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const client = createPresentationResourceClient({ resource: () => gate }, lifetime.signal);
+    const pending = client.resource("content", "images", "icons/a.png", version, { signal: caller.signal });
+    (owner === "caller" ? caller : lifetime).abort();
+    await assert.rejects(pending, { code: "CONTENT_CANCELLED" });
+    release({ bytes: new Uint8Array([1]), mime: "image/png", contentVersion: version });
+  }
+});
+
+test("the façade requires an exact non-coerced version in both directions", async () => {
+  const client = createPresentationResourceClient({
+    async resource() { return { bytes: new Uint8Array([1]), mime: "image/png", contentVersion: "stale" }; },
+  }, new AbortController().signal);
+  await assert.rejects(client.resource("content", "images", "icons/a.png", [version]), { code: "CONTENT_INVALID" });
+  await assert.rejects(client.resource("content", "images", "icons/a.png", version), { code: "CONTENT_CONFLICT" });
+});
+
 test("post-teardown well-formed reads cancel before the private client is called", async () => {
   const lifetime = new AbortController();
   let calls = 0;

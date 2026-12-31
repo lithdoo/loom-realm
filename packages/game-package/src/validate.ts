@@ -3,7 +3,6 @@ import {
   WireValidationError,
   assertJsonValue,
   parseJsonText,
-  utf8ByteLength,
   type JsonObject,
   type JsonValue,
   type WirePathSegment,
@@ -21,7 +20,6 @@ const TOP_LEVEL_KEYS = [...TOP_LEVEL_REQUIRED_KEYS, "state"] as const;
 const INITIAL_KEYS = ["subsystem", "input"] as const;
 const DESCRIPTOR_KEYS = ["key"] as const;
 const STATE_KEYS = ["records"] as const;
-const SUBSYSTEM_KEY_MAX_BYTES = 256;
 
 function fail(
   code: GamePackageErrorCode,
@@ -68,7 +66,7 @@ function validSubsystemKey(value: unknown): value is string {
       return false;
     }
   }
-  return utf8ByteLength(value) <= SUBSYSTEM_KEY_MAX_BYTES;
+  return true;
 }
 
 function ownValue(object: JsonObject, key: string): JsonValue {
@@ -227,11 +225,9 @@ export function validateGameEntryV1(value: unknown): ValidatedGameEntryV1 {
     } catch (error) {
       if (error instanceof SharedStateError) {
         const path = Object.freeze(["state", ...(error.path ?? [])] as WirePathSegment[]);
-        const code = error.code === "LIMIT_EXCEEDED"
-          ? "SHARED_STATE_INITIAL_LIMIT_EXCEEDED"
-          : isDuplicateInitialRecordFailure(records, error)
-            ? "SHARED_STATE_INITIAL_DUPLICATE"
-            : "SHARED_STATE_INITIAL_INVALID";
+        const code = isDuplicateInitialRecordFailure(records, error)
+          ? "SHARED_STATE_INITIAL_DUPLICATE"
+          : "SHARED_STATE_INITIAL_INVALID";
         fail(code, path, error);
       }
       throw error;

@@ -27,6 +27,7 @@ async function waitFor(predicate, label) {
 test("Web Presentation events preserve channel, type, payload, owner, and broadcast routing", async (t) => {
   const dataPeers = [];
   const publications = [];
+  const errors = [];
   const holder = createRendererControlHolder({
     async acquire(subsystemKey, generation, dataProfile) {
       const pair = createMemoryCarrierPair();
@@ -37,7 +38,16 @@ test("Web Presentation events preserve channel, type, payload, owner, and broadc
       dataPeers.push(peer);
       return pair.right;
     },
-  }, undefined, { async publish(event) { publications.push(structuredClone(event)); } });
+  }, undefined, {
+    async publish(event) {
+      if (event.type === "rejected") throw new Error("Publish rejected");
+      publications.push(structuredClone(event));
+    },
+    reportFailure(cause, event) {
+      errors.push([cause.message, event.type]);
+      throw new Error("A faulty diagnostic sink must not stop publication");
+    },
+  });
   t.after(async () => Promise.allSettled(dataPeers.map((peer) => peer.close())));
 
   let emitNodeEvent;
@@ -67,6 +77,7 @@ test("Web Presentation events preserve channel, type, payload, owner, and broadc
     sessionId: "S", subsystemKey: "owner", generation: 1,
     domainId: "domain", targetKey: "node",
   };
+  emitNodeEvent({ ...base, name: "rejected", data: {} });
   emitNodeEvent({ ...base, name: "confirm", data: { value: 1 } });
   emitNodeEvent({ ...base, name: "input.event", data: { code: "Enter" }, options: { broadcast: true, channel: "keyboard.event" } });
   const deep = {};
@@ -75,6 +86,7 @@ test("Web Presentation events preserve channel, type, payload, owner, and broadc
   const wide = Object.fromEntries(Array.from({ length: 16_385 }, (_, index) => [`member${index}`, index]));
   emitNodeEvent({ ...base, name: "historical-cap.event", data: { deep, wide } });
   await waitFor(() => publications.length === 3, "publications");
+  assert.deepEqual(errors, [["Publish rejected", "rejected"]]);
   assert.deepEqual(publications.map(({ channel, type, broadcast }) => [channel, type, broadcast]), [
     ["x.loomrealm.web-presentation.event", "confirm", false],
     ["keyboard.event", "input.event", true],

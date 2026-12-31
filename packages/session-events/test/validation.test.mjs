@@ -7,13 +7,13 @@ import {
   validatePublish,
 } from "../dist/index.js";
 
-test("channel, type, set, JsonValue, size, and depth boundaries", () => {
+test("valid channels and JSON have no product-specific size or depth budget", () => {
   assert.equal(validatePublish("a".repeat(256), "t".repeat(128), null).channel.length, 256);
   assert.equal(validatePublish("é".repeat(128), "é".repeat(64), null).channel.length, 128);
-  assert.throws(() => validatePublish("é".repeat(129), "t", null), { code: "LIMIT_EXCEEDED" });
-  assert.throws(() => validatePublish("a", "é".repeat(65), null), { code: "LIMIT_EXCEEDED" });
-  assert.throws(() => validatePublish("a".repeat(257), "t", null), { code: "LIMIT_EXCEEDED" });
-  assert.throws(() => validatePublish("a", "t".repeat(129), null), { code: "LIMIT_EXCEEDED" });
+  validatePublish("é".repeat(129), "t", null);
+  validatePublish("a", "é".repeat(65), null);
+  validatePublish("a".repeat(257), "t", null);
+  validatePublish("a", "t".repeat(129), null);
   assert.throws(() => validatePublish("", "t", null), { code: "INVALID_REQUEST" });
   assert.throws(() => validatePublish("a\u0000", "t", null), { code: "INVALID_REQUEST" });
   assert.throws(() => validatePublish("\ud800", "t", null), { code: "INVALID_REQUEST" });
@@ -24,20 +24,14 @@ test("channel, type, set, JsonValue, size, and depth boundaries", () => {
   assert.throws(() => validateChannels([]), { code: "INVALID_REQUEST" });
   assert.throws(() => validateChannels(["a", "a"]), { code: "INVALID_REQUEST" });
   assert.equal(validateChannels(Array.from({ length: 64 }, (_, index) => `c${index}`)).length, 64);
-  assert.throws(
-    () => validateChannels(Array.from({ length: 65 }, (_, index) => `c${index}`)),
-    { code: "LIMIT_EXCEEDED" },
-  );
+  validateChannels(Array.from({ length: 65 }, (_, index) => `c${index}`));
 
   let atLimit = null;
   for (let index = 0; index < 64; index += 1) atLimit = [atLimit];
   validatePublish("a", "t", atLimit);
-  assert.throws(() => validatePublish("a", "t", [atLimit]), { code: "LIMIT_EXCEEDED" });
+  validatePublish("a", "t", [atLimit]);
   validatePublish("a", "t", "x".repeat(256 * 1024 - 2));
-  assert.throws(
-    () => validatePublish("a", "t", "x".repeat(256 * 1024 - 1)),
-    { code: "LIMIT_EXCEEDED" },
-  );
+  validatePublish("a", "t", "x".repeat(256 * 1024 - 1));
   for (const invalid of [undefined, NaN, Infinity, 1n, Symbol("x"), () => {}, new Date()]) {
     assert.throws(() => validatePublish("a", "t", invalid), { code: "INVALID_REQUEST" });
   }

@@ -19,7 +19,6 @@ import {
   validateConstructor,
   validateHistory,
   validateHistoryEntry,
-  validateProjection,
   validateRequest,
 } from "./internal/validation.js";
 
@@ -78,6 +77,9 @@ function exactKeys(value: Record<string, unknown>, required: readonly string[], 
   return required.every((key) => Object.hasOwn(value, key)) && keys.every((key) => allowed.has(key));
 }
 
+// Presentation events are broadcast. A stale submit must never match another instance.
+let nextConversationSerial = 1;
+
 export class RPGDialogue {
   readonly controls: RPGDialogueControls;
   private readonly scope: SubsystemScope;
@@ -97,7 +99,7 @@ export class RPGDialogue {
   private historyKeys = new Map<string, string>();
   private controlKeys?: Map<SemanticAction, string>;
   private nextNodeSerial = 1;
-  private nextConversationSerial = 1;
+  private opening?: (cause: unknown) => void;
   private closeReason?: unknown;
   private readonly frameAbort = (): void => this.terminate(abortError());
   private readonly scopeAbort = (): void => this.terminate(abortError());
@@ -122,10 +124,14 @@ export class RPGDialogue {
 
   openConversation(request: ConversationRequestV0): Promise<ConversationResultV0> {
     return new Promise<ConversationResultV0>((resolve, reject) => {
+      if (this.lifecycle === "CLOSED") throw this.closeReason ?? closedError();
+      if (this.lifecycle === "ACTIVE" || this.opening) throw new Error("An RPG Dialogue Conversation is already active");
+      this.opening = reject;
       queueMicrotask(async () => {
         try {
           await this.beginConversation(request, resolve, reject);
         } catch (cause) {
+          if (this.opening === reject) this.opening = undefined;
           reject(cause);
         }
       });
@@ -136,10 +142,8 @@ export class RPGDialogue {
     this.requireReady("setHistory");
     const validated = validateHistory(entries);
     const keyPlan = this.planHistoryKeys(validated);
-    this.preflightHistoryWithoutConversation(validated, keyPlan.keys, keyPlan.nextSerial);
     if (this.domain !== undefined) {
       const state = this.currentState("READY", "CONVERSATION", validated, keyPlan.keys);
-      validateProjection(state);
       this.domain.replace(state);
     }
     this.history = validated;
@@ -157,10 +161,8 @@ export class RPGDialogue {
     const keys = new Map(this.historyKeys);
     const allocation = this.allocateKey(this.nextNodeSerial);
     keys.set(validated.entryId, allocation.key);
-    this.preflightHistoryWithoutConversation(history, keys, allocation.nextSerial);
     if (this.domain !== undefined) {
       const state = this.currentState("READY", "CONVERSATION", history, keys);
-      validateProjection(state);
       this.domain.replace(state);
     }
     this.history = history;
@@ -187,15 +189,17 @@ export class RPGDialogue {
     resolve: (value: ConversationResultV0) => void,
     reject: (cause: unknown) => void,
   ): Promise<void> {
-    if (this.lifecycle === "CLOSED") throw this.closeReason ?? closedError();
-    if (this.lifecycle === "ACTIVE") throw new Error("An RPG Dialogue Conversation is already active");
+    if (this.opening !== reject) return;
     const request = validateRequest(requestValue);
     const plan = this.planConversation(request);
     const state = this.stateFor(plan, "ACTIVE", "CONVERSATION");
-    validateProjection(state);
 
     if (this.domain === undefined) {
       const resources = await this.createSessionResources();
+      if (this.opening !== reject) {
+        this.cleanupResources(resources.subscription);
+        return;
+      }
       let domain: RenderDomain;
       try {
         domain = this.scope.createRenderDomain(state);
@@ -203,10 +207,16 @@ export class RPGDialogue {
         this.cleanupResources(resources.subscription);
         throw cause;
       }
+      if (this.opening !== reject) {
+        this.cleanupResources(resources.subscription);
+        try { domain.close(); } catch { /* best-effort */ }
+        return;
+      }
       this.subscription = resources.subscription;
       this.domain = domain;
     } else {
       this.domain.replace(state);
+      if (this.opening !== reject) return;
     }
 
     this.retainedRequest = plan.request;
@@ -216,14 +226,14 @@ export class RPGDialogue {
     this.historyKeys = new Map(plan.historyKeys);
     this.controlKeys = new Map(plan.controlKeys);
     this.nextNodeSerial = plan.nextNodeSerial;
-    this.nextConversationSerial += 1;
+    this.opening = undefined;
     this.mode = "CONVERSATION";
     this.lifecycle = "ACTIVE";
     this.active = { request, conversationId: plan.conversationId, resolve, reject, settled: false };
   }
 
   private planConversation(request: ConversationRequestV0): ProjectionPlan {
-    if (!Number.isSafeInteger(this.nextConversationSerial)) throw new Error("Conversation identity space exhausted");
+    if (!Number.isSafeInteger(nextConversationSerial)) throw new Error("Conversation identity space exhausted");
     let serial = this.nextNodeSerial;
     const allocate = (): string => {
       const allocation = this.allocateKey(serial);
@@ -247,7 +257,7 @@ export class RPGDialogue {
 
     return {
       request,
-      conversationId: `dialogue-conversation-${this.nextConversationSerial}`,
+      conversationId: `dialogue-conversation-${nextConversationSerial++}`,
       characterKeys,
       choiceKeys,
       history: this.history,
@@ -349,7 +359,6 @@ export class RPGDialogue {
   private setMode(mode: InteractionMode): void {
     if (this.lifecycle !== "ACTIVE" || this.active === undefined || this.domain === undefined || mode === this.mode) return;
     const state = this.currentState("ACTIVE", mode, this.history, this.historyKeys);
-    validateProjection(state);
     this.domain.replace(state);
     this.mode = mode;
     if (mode === "HISTORY") {
@@ -363,12 +372,12 @@ export class RPGDialogue {
     active.settled = true;
     try {
       const state = this.currentState("READY", "CONVERSATION", this.history, this.historyKeys);
-      validateProjection(state);
       this.domain?.replace(state);
     } catch (cause) {
       this.terminate(cause);
       return;
     }
+    if (this.active !== active) return;
     this.mode = "CONVERSATION";
     this.lifecycle = "READY";
     this.active = undefined;
@@ -377,7 +386,7 @@ export class RPGDialogue {
 
   private requireReady(operation: string): void {
     if (this.lifecycle === "CLOSED") throw closedError();
-    if (this.lifecycle !== "READY") throw new Error(`${operation} is only legal while RPGDialogue is READY`);
+    if (this.lifecycle !== "READY" || this.opening) throw new Error(`${operation} is only legal while RPGDialogue is READY`);
   }
 
   private currentState(
@@ -505,25 +514,6 @@ export class RPGDialogue {
     };
   }
 
-  private preflightHistoryWithoutConversation(
-    history: readonly DialogueHistoryEntryV0[],
-    historyKeys: ReadonlyMap<string, string>,
-    nextSerial: number,
-  ): void {
-    if (this.retainedRequest !== undefined) return;
-    const controls = new Map<SemanticAction, string>(ACTIONS.map((action, index) => [action, `dialogue-preflight-control-${index}`]));
-    validateProjection(this.buildState({
-      request: { conversation: { text: "", choices: [], data: {} }, characters: [] },
-      conversationId: "dialogue-preflight",
-      characterKeys: new Map(),
-      choiceKeys: new Map(),
-      history,
-      historyKeys,
-      controlKeys: controls,
-      nextNodeSerial: nextSerial,
-    }, "READY", "CONVERSATION"));
-  }
-
   private cleanupResources(subscription: SessionEventSubscription): void {
     try { subscription.close(); } catch { /* best-effort */ }
   }
@@ -546,6 +536,8 @@ export class RPGDialogue {
     this.active = undefined;
     this.lifecycle = "CLOSED";
     this.closeReason = cause;
+    this.opening?.(cause);
+    this.opening = undefined;
     this.cleanupSession();
     this.retainedRequest = undefined;
     this.retainedConversationId = undefined;

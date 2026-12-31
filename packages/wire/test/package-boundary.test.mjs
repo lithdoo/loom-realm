@@ -23,6 +23,7 @@ async function sourceFiles(directory) {
 test("package has exactly the frozen runtime root exports", async () => {
   const root = await import("../dist/index.js");
   assert.deepEqual(Object.keys(root).sort(), [
+    "JsonStreamReader",
     "JsonTextSyntaxError",
     "WireValidationError",
     "assertBoolean",
@@ -33,10 +34,13 @@ test("package has exactly the frozen runtime root exports", async () => {
     "assertJsonValue",
     "assertSafeInteger",
     "assertString",
+    "createFramedCarrier",
+    "createFramedJsonChannel",
     "decodeJsonRpcMessage",
     "isJsonArray",
     "isJsonObject",
     "isJsonValue",
+    "jsonByteLength",
     "jsonDepth",
     "parseJsonText",
     "stringifyJson",

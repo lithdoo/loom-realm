@@ -27,7 +27,7 @@ async function openStorage(t) {
       q.onsuccess = () => resolve(q.result);
       q.onerror = () => reject(q.error);
     });
-    window.db = await resultOf(indexedDB.open("loomrealm-pwa-installations-v3", 1));
+    window.db = await resultOf(indexedDB.open("loomrealm-pwa-installations-v4", 1));
     window.inspectRows = async id => {
       const tx = db.transaction(["installations", "launch", "content"]);
       const [meta, launch, buckets] = await Promise.all([
@@ -127,7 +127,7 @@ test("an undeletable orphan does not block startup or cleanup of its neighbors",
     const tx = db.transaction("installations", "readwrite");
     for (const id of ["locked", "next"]) {
       tx.objectStore("installations").add({
-        installationId: id, rootId: id, generation: id,
+        owner: "/", installationId: id, rootId: id, generation: id,
         state: "staging", createdAt: 0, persistence: "denied",
       });
     }
@@ -144,4 +144,27 @@ test("an undeletable orphan does not block startup or cleanup of its neighbors",
     return [interrupted, (await inspectRows("locked"))[0], window.__loomrealmPwa.installationId === active];
   });
   assert.deepEqual(result, [["invalid", null], null, true]);
+});
+
+test("startup GC leaves foreign products and old resumable transfers untouched", async t => {
+  const page = await openStorage(t);
+  const states = await page.evaluate(async () => {
+    const tx = db.transaction("installations", "readwrite");
+    const rows = [
+      { owner: "/neighbor/", state: "invalid" },
+      { owner: "/neighbor/", state: "staging", resume: { scope: "/neighbor/", bundleId: "paused" } },
+      { owner: "/", state: "staging", resume: { scope: "/", bundleId: "resumable" } },
+    ];
+    const ids = rows.map(row => {
+      const id = crypto.randomUUID();
+      tx.objectStore("installations").add({
+        ...row, installationId: id, rootId: id, generation: id, createdAt: 0, persistence: "denied",
+      });
+      return id;
+    });
+    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = reject; });
+    await window.__loomrealmPwaQualification.restart();
+    return Promise.all(ids.map(async id => (await inspectRows(id))[0]));
+  });
+  assert.deepEqual(states, ["invalid", "staging", "staging"]);
 });

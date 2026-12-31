@@ -2,6 +2,8 @@
 
 `@loomrealm-game/schema-form` 提供 caller 当前 Subsystem/Frame 内的一次性 declarative form interaction。它负责 schema/initial value validation、current canonical state、Loading、Presentation projection 和 submit/cancel/abort lifetime；caller 可通过 `onSubmit` 拥有异步业务校验、持久化与最终成功决定。
 
+表单接受任意数量的合法字段。Schema、初始值、验证错误、提交快照和草稿没有额外字节预算。产品仍可为单个字段声明 `minLength`、`maxLength`、范围等约束。根节点的 `className` 可由调用方指定，`zIndex` 默认 0，接受 JavaScript 安全整数。产品可以在同一 Frame 打开多个表单，各自独立接收事件和结算。关闭顶层表单后焦点回到上一层，Frame 或 Scope 终止会关闭其全部表单。`validateOnChange` 与 `validateOnSubmit` 是可执行代码，只允许可信来源。
+
 ## 基本用法
 
 不提供 `onSubmit` 时保持 legacy automatic-submit：同步验证通过后立即 resolve submitted。

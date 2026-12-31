@@ -1,3 +1,4 @@
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { MessageCarrier } from "@loomrealm/foundation";
 import type { JsonValue } from "@loomrealm/wire";
 import type {
@@ -109,10 +110,11 @@ export async function connectRendererControlPeer(options: RendererPeerConnectOpt
   try { text = encodeRendererControlMessage(hello); } catch (cause) {
     return frozen({ kind: "terminal", terminal: frozen({ kind: "local-fatal", cause }) });
   }
-  try { await options.carrier.send(text); } catch (cause) {
+  const carrier = createFramedCarrier(options.carrier);
+  try { await carrier.send(text); } catch (cause) {
     return frozen({ kind: "terminal", terminal: frozen({ kind: "carrier-lost", cause }) });
   }
-  const iterator = options.carrier.messages()[Symbol.asyncIterator]();
+  const iterator = carrier.messages()[Symbol.asyncIterator]();
   let next: IteratorResult<string>;
   try { next = await iterator.next(); } catch (cause) {
     return frozen({ kind: "terminal", terminal: frozen({ kind: "carrier-lost", cause }) });
@@ -124,8 +126,8 @@ export async function connectRendererControlPeer(options: RendererPeerConnectOpt
     if ("error" in message) {
       const data = message.error.data;
       const code = data !== undefined && data !== null && typeof data === "object" && !Array.isArray(data) && "code" in data ? (data as { code: unknown }).code : undefined;
-      if (message.error.code === -32000 && message.error.message.length <= 4096 && data !== undefined && data !== null && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length === 1 && (code === "RENDERER_AUTHENTICATION_FAILED" || code === "RENDERER_CONTROL_PROTOCOL_UNSUPPORTED" || code === "PROTOCOL_STATE_ERROR")) {
-        void options.carrier.close().catch(() => {});
+      if (message.error.code === -32000 && data !== undefined && data !== null && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length === 1 && (code === "RENDERER_AUTHENTICATION_FAILED" || code === "RENDERER_CONTROL_PROTOCOL_UNSUPPORTED" || code === "PROTOCOL_STATE_ERROR")) {
+        void carrier.close().catch(() => {});
         return frozen({ kind: "rejected", code });
       }
       throw new RendererControlProfileError("Invalid renderer.hello error");
@@ -134,10 +136,10 @@ export async function connectRendererControlPeer(options: RendererPeerConnectOpt
     if (result === null || typeof result !== "object" || Array.isArray(result) || Object.keys(result).length !== 2 || (result as { protocolVersion?: unknown }).protocolVersion !== 2 || !("snapshot" in result))
       throw new RendererControlProfileError("Invalid renderer.hello result");
     const snapshot = validateRendererAuthoritySnapshotV2((result as { snapshot: unknown }).snapshot);
-    const peer = new RendererPeer(options.carrier, iterator, snapshot.sessionId, snapshot.revision);
+    const peer = new RendererPeer(carrier, iterator, snapshot.sessionId, snapshot.revision);
     return frozen({ kind: "connected", peer, snapshot });
   } catch (cause) {
-    void options.carrier.close().catch(() => {});
+    void carrier.close().catch(() => {});
     return frozen({ kind: "terminal", terminal: frozen({ kind: "protocol-fatal", cause }) });
   }
 }

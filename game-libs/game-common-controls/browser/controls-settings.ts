@@ -185,11 +185,12 @@ export class ControlsSettings {
     }, options);
   }
 
-  syncSwaps(swaps: ButtonSwaps, storageFailed: boolean): void {
+  syncSwaps(swaps: ButtonSwaps, persistence: "disabled" | "failed" | "enabled"): void {
+    const storageFailed = persistence === "failed";
     this.shoulders.set(swaps.swapShoulders);
     this.faces.set(swaps.swapFaceButtons);
     this.storageStatus.classList.toggle("lr-warning", storageFailed);
-    this.storageStatus.textContent = storageFailed
+    this.storageStatus.textContent = persistence === "disabled" ? "" : storageFailed
       ? "按键设置仅本次生效，未能保存到浏览器。"
       : "按键设置会保存在此浏览器中。";
   }

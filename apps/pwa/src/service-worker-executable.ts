@@ -1,9 +1,10 @@
+import { blobDigest } from "./blob-digest.js";
 import { pwaPath } from "./base-path.js";
 import {
   getInstallationLaunch,
   isStoredObjectDamage,
   retireInstallation,
-  readInstallationObject,
+  readInstallationBlob,
 } from "./installation-store.js";
 
 function problem(status: number, code: string, headers?: HeadersInit): Response {
@@ -17,11 +18,6 @@ function decode(value: string): string | null {
   return result;
 }
 
-async function hash(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return `sha256:${[...digest].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
-}
-
 export async function realizeExecutableRequest(request: Request, url: URL, parts: readonly string[]): Promise<Response> {
   if (request.method !== "GET") return problem(405, "METHOD_NOT_ALLOWED", { Allow: "GET" });
   if (url.search !== "") return problem(400, "SUBSYSTEM_MODULE_INVALID");
@@ -30,7 +26,7 @@ export async function realizeExecutableRequest(request: Request, url: URL, parts
   if (installationId === null || logicalParts.length === 0 || logicalParts.some((value) => value === null)) return problem(400, "SUBSYSTEM_MODULE_INVALID");
   const logicalModule = (logicalParts as string[]).join("/");
   const { installation, launch } = await getInstallationLaunch(installationId);
-  if (!installation || (installation.sourceV2 && installation.sourceV2.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
+  if (!installation || (installation.source && installation.source.scope !== pwaPath("/"))) return problem(404, "INSTALLATION_NOT_FOUND");
   if (installation.state !== "complete") return problem(409, "INSTALLATION_INCOMPLETE");
   if (!launch) {
     await retireInstallation(installation);
@@ -38,14 +34,14 @@ export async function realizeExecutableRequest(request: Request, url: URL, parts
   }
   const entry = launch.executableIndex.find((candidate) => candidate.logicalModule === logicalModule);
   if (entry === undefined) return problem(404, "SUBSYSTEM_MODULE_NOT_FOUND");
-  let bytes: Uint8Array<ArrayBuffer>;
-  try { bytes = await readInstallationObject(installation.rootId, entry); }
+  let bytes: Blob;
+  try { bytes = await readInstallationBlob(installation.rootId, entry); }
   catch (error) {
     if (!isStoredObjectDamage(error)) throw error;
     await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }
-  if (bytes.byteLength !== entry.size || await hash(bytes) !== entry.contentVersion) {
+  if (bytes.size !== entry.size || "sha256:" + await blobDigest(bytes, request.signal) !== entry.contentVersion) {
     await retireInstallation(installation);
     return problem(422, "CONTENT_INTEGRITY_FAILED");
   }

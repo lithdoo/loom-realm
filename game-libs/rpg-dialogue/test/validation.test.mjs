@@ -17,14 +17,14 @@ test("constructor validates closed options, booleans, zIndex, scope, and Frame s
     { zIndex: 1.5 },
     { zIndex: NaN },
     { zIndex: Infinity },
-    { zIndex: -2_147_483_649 },
-    { zIndex: 2_147_483_648 },
+    { zIndex: Number.MIN_SAFE_INTEGER - 1 },
+    { zIndex: Number.MAX_SAFE_INTEGER + 1 },
   ]) assert.throws(() => new RPGDialogue(scope, frame, options));
   assert.throws(() => new RPGDialogue({}, frame));
   assert.throws(() => new RPGDialogue(scope, {}));
   assert.doesNotThrow(() => new RPGDialogue(scope, frame, { cancelable: undefined, zIndex: undefined }));
-  assert.doesNotThrow(() => new RPGDialogue(scope, frame, { zIndex: -2_147_483_648 }));
-  assert.doesNotThrow(() => new RPGDialogue(scope, frame, { zIndex: 2_147_483_647 }));
+  assert.doesNotThrow(() => new RPGDialogue(scope, frame, { zIndex: Number.MIN_SAFE_INTEGER }));
+  assert.doesNotThrow(() => new RPGDialogue(scope, frame, { zIndex: Number.MAX_SAFE_INTEGER }));
 });
 
 async function rejectsWithoutSynchronousThrow(value) {
@@ -57,10 +57,8 @@ test("request validation rejects bad primitive types, unknown members, and array
   await rejectsWithoutSynchronousThrow(request({ characters: [{ ...character("a"), unknown: true }] }));
 });
 
-test("identity rules use UTF-8 bytes, preserve exact spelling, and reject duplicates", async () => {
+test("identity rules require nonempty scalar strings, preserve exact spelling, and reject duplicates", async () => {
   await rejectsWithoutSynchronousThrow(request({ choices: [choice(""), choice("valid")] }));
-  await rejectsWithoutSynchronousThrow(request({ choices: [choice("a".repeat(129)), choice("valid")] }));
-  await rejectsWithoutSynchronousThrow(request({ choices: [choice("😀".repeat(33)), choice("valid")] }));
   await rejectsWithoutSynchronousThrow(request({ choices: [choice("yes"), choice("yes")] }));
   await rejectsWithoutSynchronousThrow(request({ characters: [character("alice"), character("alice")] }));
   const fixture = harness();
@@ -71,7 +69,7 @@ test("identity rules use UTF-8 bytes, preserve exact spelling, and reject duplic
   await assert.rejects(pending);
 });
 
-test("display strings allow empty values but reject invalid scalar sequences and attr overflow", async () => {
+test("display strings allow empty values but reject invalid scalar sequences", async () => {
   const valid = harness();
   const pending = valid.dialogue.openConversation(request({ text: "", speakerName: "", choices: [] }));
   await turn();
@@ -79,9 +77,7 @@ test("display strings allow empty values but reject invalid scalar sequences and
   valid.dialogue.close();
   await assert.rejects(pending);
 
-  await rejectsWithoutSynchronousThrow(request({ text: "x".repeat(4097) }));
   await rejectsWithoutSynchronousThrow(request({ text: "\ud800" }));
-  await rejectsWithoutSynchronousThrow(request({ choices: [choice("a", { text: "😀".repeat(1025) })] }));
 });
 
 test("choice cardinality accepts zero and requires an enabled choice when non-empty", async () => {
@@ -94,35 +90,38 @@ test("choice cardinality accepts zero and requires an enabled choice when non-em
   await assert.rejects(pending);
 });
 
-test("caller data is required plain bounded JSON and is not coerced", async () => {
+test("caller data is required plain JSON and is not coerced", async () => {
   await rejectsWithoutSynchronousThrow(request({ conversationData: undefined }));
   await rejectsWithoutSynchronousThrow(request({ conversationData: [] }));
   await rejectsWithoutSynchronousThrow(request({ conversationData: new Date() }));
   await rejectsWithoutSynchronousThrow(request({ conversationData: { value: undefined } }));
   await rejectsWithoutSynchronousThrow(request({ conversationData: { value: NaN } }));
   await rejectsWithoutSynchronousThrow(request({ conversationData: { value: "\udfff" } }));
-  await rejectsWithoutSynchronousThrow(request({ conversationData: { ["x".repeat(257)]: true } }));
-  await rejectsWithoutSynchronousThrow(request({ conversationData: { value: "x".repeat(262_145) } }));
   const cyclic = {};
   cyclic.self = cyclic;
   await rejectsWithoutSynchronousThrow(request({ conversationData: cyclic }));
-  let deep = {};
-  for (let index = 0; index < 32; index += 1) deep = { child: deep };
-  await rejectsWithoutSynchronousThrow(request({ conversationData: deep }));
+  await rejectsWithoutSynchronousThrow(request({ conversationData: { ["\ud800"]: 1 } }));
 });
 
-test("transport byte validation ignores inherited toJSON without weakening limits", async () => {
+test("long identifiers, text, large shared and deeply nested data have no dialogue budget", async () => {
+  let deep = {};
+  for (let index = 0; index < 32; index += 1) deep = { child: deep };
+  const data = { ["k".repeat(257)]: deep, items: Array(16_385).fill(deep), text: "x".repeat(1_048_577) };
+  const fixture = harness();
+  const pending = fixture.dialogue.openConversation(request({ text: "x".repeat(4097), conversationData: data,
+    choices: [choice("a".repeat(129)), choice("b", { text: "x".repeat(4097) })] }));
+  await turn();
+  assert.equal(fixture.states[0].roots[0].children[1].data, data);
+  fixture.dialogue.close();
+  await assert.rejects(pending);
+});
+
+test("validation never calls inherited toJSON", async () => {
   const original = Object.getOwnPropertyDescriptor(Object.prototype, "toJSON");
   try {
     Object.defineProperty(Object.prototype, "toJSON", {
       configurable: true,
-      value() { return {}; },
-    });
-    await rejectsWithoutSynchronousThrow(request({ conversationData: { value: "x".repeat(262_145) } }));
-
-    Object.defineProperty(Object.prototype, "toJSON", {
-      configurable: true,
-      value() { return { value: "x".repeat(262_145) }; },
+      value() { throw new Error("unexpected serialization"); },
     });
     const data = { value: "valid" };
     const fixture = harness();
@@ -138,7 +137,7 @@ test("transport byte validation ignores inherited toJSON without weakening limit
   }
 });
 
-test("History validates closed shapes, uniqueness, data types, and retained projection bounds synchronously", () => {
+test("History validates closed shapes, uniqueness, and data types synchronously", () => {
   const fixture = harness();
   assert.throws(() => fixture.dialogue.setHistory({ length: 0 }));
   assert.throws(() => fixture.dialogue.setHistory([{ ...history("a"), unknown: true }]));
@@ -148,6 +147,6 @@ test("History validates closed shapes, uniqueness, data types, and retained proj
   assert.deepEqual(fixture.dialogue.getHistorySnapshot(), []);
 
   const excessive = Array.from({ length: 16_373 }, (_, index) => history(`e${index}`));
-  assert.throws(() => fixture.dialogue.setHistory(excessive));
-  assert.deepEqual(fixture.dialogue.getHistorySnapshot(), []);
+  fixture.dialogue.setHistory(excessive);
+  assert.equal(fixture.dialogue.getHistorySnapshot().length, excessive.length);
 });

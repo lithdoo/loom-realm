@@ -153,14 +153,14 @@ interface SubsystemDescriptorV1 {
 
 要求：
 
-- MUST 是 well-formed Unicode 非空字符串，UTF-8 编码长度为 `1..256` bytes；
+- 必须是非空、完整的 Unicode 字符串。
 - MUST 在同一 `subsystems[]` 中唯一；
 - 比较 MUST 大小写敏感、按字符串 exact equality；
 - validator MUST NOT trim、case-fold 或 Unicode-normalize key；
 - Main、Runtime bootstrap、Subsystem Control、Frame target 与 DataAuthority MUST 使用同一个 logical key；
 - PID、Worker ID、module path、URL、Launch Attempt ID、Port MUST NOT 替代 key。
 
-Current v1 只冻结 `1..256` UTF-8 bytes 的 representation bound，不额外冻结 ASCII/regex/prefix grammar。若未来进一步收紧 key syntax，应修改本 formal contract；在 v1 正式 release 后，如该收紧破坏已发布合法 document，则应按 versioning rule 处理。
+产品决定子系统身份的长度。框架按原始 Unicode 字符串匹配，保留精确唯一性校验。
 
 ---
 
@@ -183,13 +183,11 @@ Game Entry 声明 Records，而不是独立 Namespace objects。Namespace/Collec
 ```text
 namespace
     non-empty valid Unicode scalar-value string
-    UTF-8 <= 64 bytes
     no '/'
     no U+0000..U+001F / U+007F
 
 key
     non-empty valid Unicode scalar-value string
-    UTF-8 <= 256 bytes
     no '/'
     no U+0000..U+001F / U+007F
 
@@ -200,16 +198,7 @@ identity
 
 同一 `state.records[]` 内完整 Record identity MUST 唯一。
 
-Shared State initial document hard bounds：
-
-```text
-initial record count        <= 4096
-single JsonValue            <= 256 KiB logical encoded JSON
-JsonValue nesting depth     <= 64
-whole initial State payload <= 8 MiB
-```
-
-精确 encoded-size / nesting-depth accounting algorithm 由 [Shared State v1](./shared-state-v1.md) formal freeze 统一定义。该算法未冻结前，Shared State feature 不得宣称 implementation-qualified；各平台不得私自采用不一致的更宽松算法。
+初始记录数量、键值长度和 JSON 规模由产品负责。Game Package 与 [Shared State v1](./shared-state-v1.md) 使用一致的结构和合法性校验。
 
 `state.records[].value` MUST 是合法 `JsonValue`。Game Package 不解释其业务 schema。
 
@@ -351,7 +340,7 @@ state JsonValue / count / payload bounds
 initial closed schema
 initial.input JsonValue validation
 subsystems[] / descriptor closed schema
-Subsystem key well-formed Unicode / 1..256 UTF-8 bytes / exact uniqueness
+Subsystem key well-formed Unicode / nonempty / exact uniqueness
 initial.subsystem declared
 ```
 
@@ -612,7 +601,6 @@ INITIAL_TARGET_UNDECLARED
 INITIAL_INPUT_INVALID
 SHARED_STATE_INITIAL_INVALID
 SHARED_STATE_INITIAL_DUPLICATE
-SHARED_STATE_INITIAL_LIMIT_EXCEEDED
 ```
 
 Implementation-facing public error SHOULD expose stable category + structural path；human message 不形成 compatibility contract。
@@ -665,7 +653,7 @@ closed top-level/state/initial/descriptor schemas
 unsupported formatVersion
 empty/oversized/ill-formed-Unicode/duplicate Subsystem key
 Shared State namespace/key grammar + duplicate full Record identity
-Shared State initial count/value/payload hard limits
+Shared State initial record integrity and large values
 case-sensitive no-normalization identity semantics
 undeclared initial target
 invalid initial JsonValue

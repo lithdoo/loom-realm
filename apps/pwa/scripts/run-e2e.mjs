@@ -1,35 +1,38 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { productBasePath, pathParts } from "../src/product-paths.mjs";
+import { assetMime } from "../src/offline-format.mjs";
+import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 
-const mode = process.argv[2] ?? "all";
-if (!new Set(["m16", "m17", "all", "bundle", "staging"]).has(mode)) throw new Error("Invalid PWA E2E mode");
-const requestedTest = process.argv[3];
+const [mode, ...patterns] = process.argv.slice(2);
+if (!["suite", "bundle", "staging"].includes(mode) || !patterns.some(arg => !arg.startsWith("-"))) {
+  throw new Error("PWA E2E needs a mode and explicit test files");
+}
 const productBundle = mode === "bundle" || mode === "staging";
-if (productBundle && !requestedTest) throw new Error("Bundle E2E mode requires an explicit product-owned test file");
 const root = fileURLToPath(new URL("..", import.meta.url));
 const dist = join(root, "dist", ...(productBundle ? ["staging"] : []));
-const bundleBasePath = process.env.LOOMREALM_PWA_BASE_PATH ?? "/";
-if (!bundleBasePath.startsWith("/") || !bundleBasePath.endsWith("/")) throw new Error("LOOMREALM_PWA_BASE_PATH must start and end with /");
-const mime = new Map([[".html", "text/html; charset=utf-8"], [".js", "text/javascript; charset=utf-8"], [".json", "application/json; charset=utf-8"]]);
+const bundleBasePath = productBasePath(process.env.LOOMREALM_PWA_BASE_PATH ?? "/");
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const requested = productBundle
     ? url.pathname === bundleBasePath ? `${bundleBasePath.slice(1)}index.html` : url.pathname.slice(1)
     : url.pathname === "/" || !extname(url.pathname) ? "index.html" : url.pathname.slice(1);
-  const file = normalize(join(dist, requested));
-  if (!file.startsWith(normalize(dist))) { response.writeHead(403).end(); return; }
+  let file;
+  try { file = join(dist, ...pathParts(requested)); }
+  catch { response.writeHead(403).end(); return; }
+  let mime = "application/octet-stream";
+  try { mime = assetMime(requested, true); } catch { /* Binary content */ }
   try {
     const info = await stat(file);
     if (!info.isFile()) throw new Error();
     response.writeHead(200, {
-      "Content-Type": mime.get(extname(file)) ?? "application/octet-stream",
+      "Content-Type": mime,
       "Content-Length": info.size,
-      "Cache-Control": requested === "service-worker.js" ? "no-store" : "no-cache",
+      "Cache-Control": url.pathname === bundleBasePath + "service-worker.js" ? "no-store" : "no-cache",
       "Service-Worker-Allowed": "/",
     });
     if (request.method === "HEAD") response.end(); else createReadStream(file).pipe(response);
@@ -38,17 +41,19 @@ const server = createServer(async (request, response) => {
 await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
 const address = server.address();
 if (address === null || typeof address === "string") throw new Error("PWA test server unavailable");
-const runtimeTests = ["test/m16-runtime.e2e.test.mjs", "test/installation-content.e2e.test.mjs", "test/installation-buckets.e2e.test.mjs"];
-const patterns = requestedTest ? [requestedTest] : process.env.LOOMREALM_PWA_TEST_FILE ? [process.env.LOOMREALM_PWA_TEST_FILE] : mode === "m16"
-  ? runtimeTests
-  : [...runtimeTests, "test/lifecycle.e2e.test.mjs", "test/frame-targeted-presentation.e2e.test.mjs",
-    "test/offline-cold-start.e2e.test.mjs", "test/bundle-download.e2e.test.mjs"];
-const child = spawn(process.execPath, ["--test", "--test-concurrency=1", ...patterns], {
+const child = spawn(process.execPath, ["--test", "--test-concurrency=2", ...patterns], {
   cwd: root,
   stdio: "inherit",
   env: { ...process.env, LOOMREALM_PWA_URL: `http://127.0.0.1:${address.port}${productBundle ? bundleBasePath : "/"}` },
   shell: false,
 });
-const exitCode = await new Promise((resolve) => child.once("exit", (code) => resolve(code ?? 1)));
-await new Promise((resolve) => server.close(resolve));
-process.exitCode = exitCode;
+try {
+  process.exitCode = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", code => resolve(code ?? 1));
+  });
+} finally {
+  const stopped = new Promise(resolve => server.close(resolve));
+  server.closeAllConnections();
+  await stopped;
+}

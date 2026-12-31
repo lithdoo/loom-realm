@@ -29,11 +29,11 @@ test("production Window artifact excludes the qualification authority surface", 
   const output = await mkdtemp(join(tmpdir(), "loomrealm-pwa-production-"));
   const appRoot = fileURLToPath(new URL("..", import.meta.url));
   try {
-    const entries = [{ input: join(appRoot, "src", "window-entry.ts"), output: "window.js" }];
+    const entries = [{ input: join(appRoot, "src", "bundle-window-entry.ts"), output: "window.js" }];
     await emitProductArtifacts(entries, output, appRoot, "qualification-surface-test");
     const artifact = await readFile(join(output, "window.js"), "utf8");
     assert.doesNotMatch(artifact, /__loomrealmPwaQualification/);
-    assert.doesNotMatch(artifact, /qualification-window-entry/);
+    assert.doesNotMatch(artifact, /qualification-window-entry|lr-demo-panel|__LOOMREALM_GAME_COMMON_CONTROLS_SOURCE__/);
   } finally {
     await rm(output, { recursive: true, force: true });
   }

@@ -126,20 +126,16 @@ function failure(
   });
 }
 
-function deadline(value: number, name: string, frame = false): void {
+function deadline(value: number, name: string): void {
   if (
-    !Number.isInteger(value) ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value > 300000 ||
-    (frame && value < 1000)
+    !Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647
   ) {
     throw new TypeError(`Invalid ${name}`);
   }
 }
 
 function validOpaqueMaterial(value: unknown): value is string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 128)
+  if (typeof value !== "string" || value.length === 0)
     return false;
   for (let index = 0; index < value.length; index += 1)
     if (value.charCodeAt(index) > 0x7f) return false;
@@ -205,7 +201,7 @@ function validateOptions(options: RunMainOptions): LogicalGameBootstrap {
     throw new TypeError("Invalid Main policy");
   }
   deadline(policy.runtimeBootstrapDeadlineMs, "runtimeBootstrapDeadlineMs");
-  deadline(policy.frameDeadlineMs, "frameDeadlineMs", true);
+  deadline(policy.frameDeadlineMs, "frameDeadlineMs");
   deadline(policy.shutdownDeadlineMs, "shutdownDeadlineMs");
   deadline(policy.terminationDeadlineMs, "terminationDeadlineMs");
 
@@ -235,7 +231,7 @@ function validateOptions(options: RunMainOptions): LogicalGameBootstrap {
   const keys: string[] = [];
   const seen = new Set<string>();
   for (const key of bootstrap.subsystemKeys) {
-    if (!validProtocolString(key, 256) || seen.has(key)) {
+    if (!validProtocolString(key) || seen.has(key)) {
       throw new TypeError("Invalid LogicalGameBootstrap subsystem key set");
     }
     seen.add(key);

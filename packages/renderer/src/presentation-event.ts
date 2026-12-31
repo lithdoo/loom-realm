@@ -1,6 +1,7 @@
 import {
   assertExactKeys,
   assertJsonObject,
+  createFramedCarrier,
   parseJsonText,
   stringifyJson,
   type JsonObject,
@@ -30,6 +31,7 @@ export interface PresentationEventPublication {
 /** Trusted Renderer-to-Platform publication capability. Business code never receives it. */
 export interface RendererPresentationEventBinding {
   publish(event: PresentationEventPublication): Promise<void>;
+  reportFailure?(cause: unknown, publication: PresentationEventPublication): void;
 }
 
 export interface PresentationEventCarrierServer {
@@ -58,7 +60,7 @@ function text(value: JsonValue | undefined, label: string): string {
     if (unit <= 0x1f || unit === 0x7f) throw new TypeError(`Invalid ${label}`);
     if (unit >= 0xd800 && unit <= 0xdbff) {
       const next = value.charCodeAt(index + 1);
-      if (next < 0xdc00 || next > 0xdfff) throw new TypeError(`Invalid ${label}`);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) throw new TypeError(`Invalid ${label}`);
       index += 1;
     } else if (unit >= 0xdc00 && unit <= 0xdfff) throw new TypeError(`Invalid ${label}`);
   }
@@ -185,6 +187,7 @@ export function createRendererPresentationEventBinding(
   if (carrier === null || typeof carrier !== "object" || typeof carrier.send !== "function" || typeof carrier.messages !== "function") {
     throw new TypeError("Invalid Presentation Event carrier");
   }
+  carrier = createFramedCarrier(carrier);
   const iterator = carrier.messages()[Symbol.asyncIterator]();
   let nextRequestId = 1;
   let terminal: unknown = null;
@@ -219,6 +222,7 @@ export function serveRendererPresentationEventCarrier(
     carrier === null || typeof carrier !== "object" || typeof carrier.send !== "function" ||
     typeof carrier.messages !== "function" || typeof publish !== "function"
   ) throw new TypeError("Invalid Presentation Event server");
+  carrier = createFramedCarrier(carrier);
   let closed = false;
   const run = (async () => {
     try {

@@ -6,7 +6,7 @@ import {
   type PresentationEventPublication,
 } from "@loomrealm/renderer";
 import WebSocket, { WebSocketServer } from "ws";
-import { DEFAULT_DATA_BUFFER_POLICY } from "./data-websocket.js";
+import { WEBSOCKET_WINDOW } from "./websocket-window.js";
 import { createRendererControlWebSocketCarrier } from "./renderer-control-websocket.js";
 
 export interface DesktopPresentationEventEndpoint {
@@ -33,6 +33,7 @@ export async function createDesktopPresentationEventEndpoint(
   let socket: WebSocket | null = null;
   let carrierServer: PresentationEventCarrierServer | null = null;
   const server = new WebSocketServer({
+    maxPayload: WEBSOCKET_WINDOW.maxBytes,
     host: "127.0.0.1",
     port: 0,
     path,
@@ -47,7 +48,7 @@ export async function createDesktopPresentationEventEndpoint(
     if (closed) { connected.close(1008); return; }
     socket = connected;
     carrierServer = serveRendererPresentationEventCarrier(
-      createRendererControlWebSocketCarrier(connected, DEFAULT_DATA_BUFFER_POLICY),
+      createRendererControlWebSocketCarrier(connected),
       publish,
     );
     server.close();

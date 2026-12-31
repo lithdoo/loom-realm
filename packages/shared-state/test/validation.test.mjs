@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  SHARED_STATE_LIMITS,
   SharedStateError,
   prepareSharedStateDefinition,
 } from "../dist/index.js";
@@ -14,16 +13,16 @@ import {
 
 const fails = (code) => (error) => error instanceof SharedStateError && error.code === code;
 
-test("identity grammar uses exact Unicode scalar strings and byte bounds", () => {
+test("identity grammar uses exact Unicode scalar strings without byte budgets", () => {
   assert.deepEqual(validateSharedStateKey({ namespace: " A ", key: "é" }), { namespace: " A ", key: "é" });
   assert.throws(() => validateSharedStateKey({ namespace: "", key: "x" }), fails("INVALID_REQUEST"));
   assert.throws(() => validateSharedStateKey({ namespace: "a/b", key: "x" }), fails("INVALID_REQUEST"));
   assert.throws(() => validateSharedStateKey({ namespace: "a", key: "\u0000" }), fails("INVALID_REQUEST"));
   assert.throws(() => validateSharedStateKey({ namespace: "a", key: "\ud800" }), fails("INVALID_REQUEST"));
   validateSharedStateKey({ namespace: "é".repeat(32), key: "x" });
-  assert.throws(() => validateSharedStateKey({ namespace: "é".repeat(33), key: "x" }), fails("LIMIT_EXCEEDED"));
+  validateSharedStateKey({ namespace: "é".repeat(33), key: "x" });
   validateSharedStateKey({ namespace: "n", key: "😀".repeat(64) });
-  assert.throws(() => validateSharedStateKey({ namespace: "n", key: "😀".repeat(65) }), fails("LIMIT_EXCEEDED"));
+  validateSharedStateKey({ namespace: "n", key: "😀".repeat(65) });
 });
 
 test("canonical order is unsigned UTF-8 and does not normalize", () => {
@@ -36,7 +35,7 @@ test("canonical order is unsigned UTF-8 and does not normalize", () => {
   assert.deepEqual(keys.map((entry) => entry.namespace), ["e\u0301", "z", "ä", "é"]);
 });
 
-test("JSON size and depth accounting locks exact boundaries", () => {
+test("JSON size and depth are metrics only", () => {
   assert.deepEqual(jsonValueMetrics(null), { encodedBytes: 4, depth: 0 });
   assert.deepEqual(jsonValueMetrics([]), { encodedBytes: 2, depth: 1 });
   assert.deepEqual(jsonValueMetrics({ a: "😀" }), { encodedBytes: Buffer.byteLength(JSON.stringify({ a: "😀" })), depth: 1 });
@@ -45,13 +44,13 @@ test("JSON size and depth accounting locks exact boundaries", () => {
   assert.equal(jsonValueMetrics(value).depth, 64);
   validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value }] });
   value = [value];
-  assert.throws(() => validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value }] }), fails("LIMIT_EXCEEDED"));
-  const exact = "x".repeat(SHARED_STATE_LIMITS.valueBytes - 2);
+  validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value }] });
+  const exact = "x".repeat(256 * 1024);
   validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value: exact }] });
-  assert.throws(() => validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value: `${exact}x` }] }), fails("LIMIT_EXCEEDED"));
+  validateTransaction({ conditions: [{ key: { namespace: "n", key: "k" }, version: 0 }], writes: [{ type: "put", key: { namespace: "n", key: "k" }, value: `${exact}x` }] });
 });
 
-test("prepared definitions are detached, frozen, unique, and bounded", () => {
+test("prepared definitions are detached, frozen and unique", () => {
   const source = { nested: [1] };
   const prepared = prepareSharedStateDefinition([{ namespace: "n", key: "k", value: source }]);
   source.nested[0] = 2;
@@ -64,28 +63,11 @@ test("prepared definitions are detached, frozen, unique, and bounded", () => {
   ]), fails("INVALID_REQUEST"));
 });
 
-test("prepared record count and total payload enforce exact frozen boundaries", () => {
-  const countBoundary = Array.from({ length: SHARED_STATE_LIMITS.initialRecords }, (_, index) => ({
-    namespace: "count", key: String(index), value: null,
+test("prepared records may exceed both former count and total byte ceilings", () => {
+  const records = Array.from({ length: 4097 }, (_, index) => ({
+    namespace: "count", key: String(index), value: index === 0 ? "x".repeat(8 * 1024 * 1024) : null,
   }));
-  assert.equal(prepareSharedStateDefinition(countBoundary).records.length, SHARED_STATE_LIMITS.initialRecords);
-  assert.throws(
-    () => prepareSharedStateDefinition([...countBoundary, { namespace: "count", key: "overflow", value: null }]),
-    fails("LIMIT_EXCEEDED"),
-  );
-
-  const payloadBoundary = Array.from({ length: 32 }, (_, index) => {
-    const key = String(index).padStart(2, "0");
-    const encodedValueBytes = index === 31 ? 262_048 : SHARED_STATE_LIMITS.valueBytes;
-    return { namespace: "n", key, value: "x".repeat(encodedValueBytes - 2) };
-  });
-  prepareSharedStateDefinition(payloadBoundary);
-  assert.throws(
-    () => prepareSharedStateDefinition(payloadBoundary.map((record, index) => (
-      index === 31 ? { ...record, value: `${record.value}x` } : record
-    ))),
-    fails("LIMIT_EXCEEDED"),
-  );
+  assert.equal(prepareSharedStateDefinition(records).records.length, records.length);
 });
 
 test("transaction structural admission precedes OCC", () => {
@@ -103,15 +85,12 @@ test("transaction structural admission precedes OCC", () => {
   }), fails("INVALID_REQUEST"));
 });
 
-test("transaction write payload accepts exactly 2 MiB and rejects the next value", () => {
-  const value = "x".repeat(SHARED_STATE_LIMITS.valueBytes - 2);
+test("a transaction may exceed 2 MiB", () => {
+  const value = "x".repeat(256 * 1024);
   const conditions = Array.from({ length: 9 }, (_, index) => ({
     key: { namespace: "payload", key: String(index) }, version: 0,
   }));
   const writes = conditions.map(({ key }) => ({ type: "put", key, value }));
   validateTransaction({ conditions: conditions.slice(0, 8), writes: writes.slice(0, 8) });
-  assert.throws(
-    () => validateTransaction({ conditions, writes }),
-    fails("LIMIT_EXCEEDED"),
-  );
+  assert.equal(validateTransaction({ conditions, writes }).writes.length, 9);
 });

@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
+import { finished } from "node:stream/promises";
+import { stringifyJson, type JsonValue } from "@loomrealm/wire";
 import {
   FsdbResolutionError,
   SourceUnavailableError,
@@ -17,10 +19,10 @@ import {
   type HostraPreparedInstallation,
 } from "@loomrealm/game-launcher-hostra/prepared-installation";
 import type { DesktopRendererBootstrapEnvelope } from "./desktop-bootstrap.js";
+import { createContentStage } from "./content-stage.js";
 
-const CONTENT_VERSION = /^sha256:[0-9a-f]{64}$/;
-const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024;
-const DEFAULT_MAX_CONCURRENT_REQUESTS = 64;
+const CONTENT_READ_WINDOW = 64;
+const SESSION_LEASE_MS = 60 * 60 * 1000;
 
 export type DesktopContentPermission = "manifest" | "records" | "groups" | "resources";
 
@@ -29,9 +31,14 @@ interface ContentIndexEntry {
   readonly namespace: string;
   readonly key: string;
   readonly identity: FsdbObjectIdentity;
-  readonly contentVersion: string;
+  inspect(signal: AbortSignal): Promise<ContentInspection>;
   readonly length: bigint;
   readonly mime: string;
+}
+
+interface ContentInspection {
+  readonly contentVersion: string;
+  readonly schemaValid: boolean;
 }
 
 export interface PreparedDesktopContentView {
@@ -79,8 +86,6 @@ export interface DesktopContentServiceOptions {
   readonly view: PreparedDesktopContentView;
   readonly host?: string;
   readonly port?: number;
-  readonly maxBodyBytes?: number;
-  readonly maxConcurrentRequests?: number;
   readonly trustedShell?: {
     readonly entryScript: Uint8Array;
     readonly bootstrap: (signal: AbortSignal) => Promise<DesktopRendererBootstrapEnvelope>;
@@ -96,6 +101,10 @@ export interface DesktopContentService {
     readonly permissions: readonly DesktopContentPermission[];
     readonly expiresAtUnixMs: number;
   }): DesktopContentGrant;
+  createSessionGrant(options: {
+    readonly permissions: readonly DesktopContentPermission[];
+    readonly lifetime: AbortSignal;
+  }): DesktopContentGrant;
   revokeGrant(grant: DesktopContentGrant): void;
   access(grant: DesktopContentGrant): DesktopContentAccess;
   close(): Promise<void>;
@@ -110,7 +119,7 @@ interface TrustedShellRuntime {
 }
 
 function safeBootstrapJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</gu, "\\u003c").replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
+  return stringifyJson(value as JsonValue).replace(/</gu, "\\u003c").replace(/\u2028/gu, "\\u2028").replace(/\u2029/gu, "\\u2029");
 }
 
 function serveTrustedShell(
@@ -119,7 +128,8 @@ function serveTrustedShell(
   shell: TrustedShellRuntime | undefined,
 ): boolean {
   if (shell === undefined) return false;
-  const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  // These are capabilities, so require the exact original request target.
+  const pathname = req.url;
   if (pathname === shell.entryPath) {
     if (req.method !== "GET" && req.method !== "HEAD") { problem(res, "CONTENT_METHOD_NOT_ALLOWED", true); return true; }
     const body = Buffer.from(shell.entryScript);
@@ -138,9 +148,12 @@ function serveTrustedShell(
   }
   const controller = new AbortController();
   shell.requests.add(controller);
-  const cancel = () => { if (!res.writableEnded) controller.abort(new Error("Desktop document request aborted")); };
+  const cancel = () => { if (!res.writableFinished) controller.abort(new Error("Desktop document request aborted")); };
+  const stop = () => { if (!res.writableEnded) res.destroy(); };
+  controller.signal.addEventListener("abort", stop, { once: true });
   req.once("aborted", cancel); res.once("close", cancel);
-  void shell.bootstrap(controller.signal).then((bootstrap) => {
+  void (async () => {
+    const bootstrap = await shell.bootstrap(controller.signal);
     if (controller.signal.aborted) return;
     const body = Buffer.from(`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; style-src 'self' blob: 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' ws://127.0.0.1:*; object-src 'none'; base-uri 'none'; frame-src 'none'"><script id="__loomrealm_bootstrap" type="application/json">${safeBootstrapJson(bootstrap)}</script><script type="module" src="${shell.entryPath}"></script></head><body></body></html>`, "utf8");
     res.statusCode = 200;
@@ -149,7 +162,12 @@ function serveTrustedShell(
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.end(body);
-  }, () => { if (!controller.signal.aborted && !res.headersSent) problem(res, "CONTENT_UNAVAILABLE"); }).finally(() => {
+    await finished(res, { cleanup: true });
+  })().catch((cause) => {
+    if (!controller.signal.aborted && !res.headersSent && !res.destroyed) problem(res, "CONTENT_UNAVAILABLE");
+    controller.abort(cause);
+  }).finally(() => {
+    controller.signal.removeEventListener("abort", stop);
     shell.requests.delete(controller); req.off("aborted", cancel); res.off("close", cancel);
   });
   return true;
@@ -177,18 +195,34 @@ function codePointCompare(a: string, b: string): number {
 }
 
 function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (typeof value === "object") {
-    return `{${Object.keys(value).sort(codePointCompare).map((key) => {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  // Prepared input is immutable JSON. Traverse it without imposing the JS
+  // call-stack depth on a product's initial payload.
+  const stack: Array<string | { value: unknown }> = [{ value }];
+  const parts: string[] = [];
+  while (stack.length) {
+    const task = stack.pop()!;
+    if (typeof task === "string") { parts.push(task); continue; }
+    const current = task.value;
+    if (current === null || typeof current === "boolean" || typeof current === "number" || typeof current === "string") {
+      parts.push(JSON.stringify(current));
+      continue;
+    }
+    if (typeof current !== "object") throw new TypeError("Invalid public manifest");
+    const array = Array.isArray(current);
+    const keys = Object.keys(current);
+    if (!array) keys.sort(codePointCompare);
+    parts.push(array ? "[" : "{");
+    stack.push(array ? "]" : "}");
+    for (let index = keys.length - 1; index >= 0; index--) {
+      const key = keys[index]!;
+      const descriptor = Object.getOwnPropertyDescriptor(current, key);
       if (!descriptor || !("value" in descriptor)) throw new TypeError("Invalid public manifest");
-      return `${JSON.stringify(key)}:${canonicalJson(descriptor.value)}`;
-    }).join(",")}}`;
+      stack.push({ value: descriptor.value });
+      if (!array) stack.push(JSON.stringify(key) + ":");
+      if (index) stack.push(",");
+    }
   }
-  throw new TypeError("Invalid public manifest");
+  return parts.join("");
 }
 
 function publicManifest(installation: HostraPreparedInstallation): Uint8Array {
@@ -204,13 +238,48 @@ function version(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-async function hashLease(db: FsdbDatabase, identity: FsdbObjectIdentity): Promise<string> {
-  const lease = await openFsdbObject(db, identity, new AbortController().signal);
+async function inspectLease(db: FsdbDatabase, identity: FsdbObjectIdentity, kind: ContentIndexEntry["kind"], signal: AbortSignal): Promise<ContentInspection> {
+  const lease = await openFsdbObject(db, identity, signal);
   if (!lease) throw new Error("Indexed FSDB entry disappeared");
+  const { length } = lease.descriptor;
   const hash = createHash("sha256");
+  // Bind schema validation to the exact bytes hashed into this view. A JSONL
+  // group requires at most one unfinished record across chunks.
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let schemaValid = true;
+  let pending = "";
+  const validateRecord = (text: string) => {
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) schemaValid = false;
+  };
+  function validate(bytes?: Uint8Array) {
+    if (!schemaValid || kind === "resource") return;
+    try {
+      const text = decoder.decode(bytes, { stream: bytes !== undefined });
+      if (kind === "record") {
+        pending += text;
+        if (!bytes) validateRecord(pending);
+        return;
+      }
+      const lines = text.split("\n");
+      lines[0] = pending + lines[0];
+      pending = lines.pop()!;
+      if (bytes === undefined && pending) lines.push(pending);
+      for (const line of lines) {
+        if (line === "" && length === 1n) continue; // Empty group encoded as one LF.
+        if (line.endsWith("\r")) { schemaValid = false; return; }
+        validateRecord(line);
+      }
+    } catch { schemaValid = false; }
+  }
   try {
-    for await (const chunk of lease.stream) hash.update(chunk as Uint8Array);
-    return `sha256:${hash.digest("hex")}`;
+    for await (const chunk of lease.stream.iterator({ destroyOnReturn: false })) {
+      signal.throwIfAborted();
+      hash.update(chunk as Uint8Array);
+      validate(chunk as Uint8Array);
+    }
+    validate();
+    return { contentVersion: `sha256:${hash.digest("hex")}`, schemaValid };
   } finally { await lease.close(); }
 }
 
@@ -218,18 +287,25 @@ function indexKey(kind: string, namespace: string, key: string): string {
   return `${kind}\0${namespace}\0${key}`;
 }
 
-async function buildDatabaseIndex(db: FsdbDatabase): Promise<ReadonlyMap<string, ContentIndexEntry>> {
+function buildDatabaseIndex(db: FsdbDatabase): ReadonlyMap<string, ContentIndexEntry> {
   const mutable = new Map<string, ContentIndexEntry>();
   for (const descriptor of listFsdbEntries(db)) {
     const fsdbKind = descriptor.identity.kind;
     const kind = fsdbKind === "group" ? "group" : fsdbKind === "resource" ? "resource" : "record";
     const namespace = `${fsdbKind}.${descriptor.identity.table}`;
+    let inspected: ContentInspection | undefined;
     const entry: ContentIndexEntry = Object.freeze({
       kind,
       namespace,
       key: descriptor.identity.key,
       identity: descriptor.identity,
-      contentVersion: await hashLease(db, descriptor.identity),
+      async inspect(signal: AbortSignal) {
+        // The FSDB index pins each source fingerprint. Bind a digest only for
+        // requested entries, without sharing a caller's cancellation.
+        if (inspected) return inspected;
+        const result = await inspectLease(db, descriptor.identity, kind, signal);
+        return inspected ??= result;
+      },
       length: descriptor.length,
       mime: descriptor.contentType,
     });
@@ -252,7 +328,7 @@ export async function prepareDesktopContentView(
     installationId: randomBytes(24).toString("base64url"),
     installationRoot: installation.canonicalRoot,
     state: "open",
-    manifestBytes: Uint8Array.from(manifestBytes),
+    manifestBytes,
     manifestVersion: version(manifestBytes),
     databases,
     ownedDatabases,
@@ -270,7 +346,7 @@ export async function prepareDesktopContentView(
       });
       slot = {
         open,
-        prepared: open.then(async (db) => ({ db, index: await buildDatabaseIndex(db) })),
+        prepared: open.then((db) => ({ db, index: buildDatabaseIndex(db) })),
       };
       databases.set(databasePath, slot);
       return slot;
@@ -291,12 +367,6 @@ export async function prepareDesktopContentView(
   });
   views.set(view, state);
   return view;
-}
-
-function validLimit(value: number | undefined, fallback: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isSafeInteger(value) || value < 1) throw new TypeError("Invalid Content service limit");
-  return value;
 }
 
 function validPermission(value: unknown): value is DesktopContentPermission {
@@ -353,9 +423,9 @@ type ContentProblemCode =
   | "CONTENT_REQUEST_INVALID" | "CONTENT_AUTH_REQUIRED" | "CONTENT_PERMISSION_DENIED"
   | "INSTALLATION_NOT_FOUND" | "INSTALLATION_INCOMPLETE" | "CONTENT_NOT_FOUND"
   | "DATABASE_PATH_INVALID" | "DATABASE_PATH_AMBIGUOUS" | "DATABASE_INVALID" | "DATABASE_UNAVAILABLE"
-  | "CONTENT_METHOD_NOT_ALLOWED" | "CONTENT_VERSION_MISMATCH" | "CONTENT_TOO_LARGE"
+  | "CONTENT_METHOD_NOT_ALLOWED" | "CONTENT_VERSION_MISMATCH"
   | "CONTENT_SCHEMA_INVALID" | "CONTENT_INTEGRITY_FAILED" | "RANGE_INVALID"
-  | "CONTENT_PRESSURE" | "CONTENT_UNAVAILABLE";
+  | "CONTENT_UNAVAILABLE";
 
 interface ContentProblemFact { readonly status: number; readonly title: string; }
 
@@ -372,11 +442,9 @@ const PROBLEMS: Readonly<Record<ContentProblemCode, ContentProblemFact>> = Objec
   CONTENT_NOT_FOUND: { status: 404, title: "Content Not Found" },
   CONTENT_METHOD_NOT_ALLOWED: { status: 405, title: "Method Not Allowed" },
   CONTENT_VERSION_MISMATCH: { status: 409, title: "Content Version Mismatch" },
-  CONTENT_TOO_LARGE: { status: 413, title: "Content Too Large" },
   CONTENT_SCHEMA_INVALID: { status: 422, title: "Content Schema Invalid" },
   CONTENT_INTEGRITY_FAILED: { status: 422, title: "Content Integrity Failed" },
   RANGE_INVALID: { status: 416, title: "Range Not Satisfiable" },
-  CONTENT_PRESSURE: { status: 429, title: "Too Many Requests" },
   CONTENT_UNAVAILABLE: { status: 500, title: "Internal Server Error" },
 });
 
@@ -389,27 +457,6 @@ function problem(res: ServerResponse, code: ContentProblemCode, allow: false | t
   res.setHeader("Content-Length", body.length);
   if (allow) res.setHeader("Allow", allow === true ? "GET, HEAD" : allow);
   res.end(body);
-}
-
-function selectedBodyHasValidSchema(kind: ContentIndexEntry["kind"], body: Uint8Array): boolean {
-  if (kind === "resource") return true;
-  let text: string;
-  try { text = new TextDecoder("utf-8", { fatal: true }).decode(body); }
-  catch { return false; }
-  try {
-    if (kind === "record") {
-      const value: unknown = JSON.parse(text);
-      return value !== null && typeof value === "object" && !Array.isArray(value);
-    }
-    const lines = text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
-    if (lines.length === 1 && lines[0] === "") return true;
-    for (const line of lines) {
-      if (line === "" || line.endsWith("\r")) return false;
-      const value: unknown = JSON.parse(line);
-      if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-    }
-    return true;
-  } catch { return false; }
 }
 
 function databaseProblem(error: unknown): ContentProblemCode {
@@ -437,12 +484,14 @@ function notModified(req: IncomingMessage, contentVersion: string): boolean {
   return value.split(",").some((candidate) => candidate.trim() === "*" || candidate.trim() === `"${contentVersion}"`);
 }
 
-function successHeaders(res: ServerResponse, mime: string, contentVersion: string, length: bigint | number, immutable: boolean): void {
+function successHeaders(res: ServerResponse, mime: string, contentVersion: string, length: bigint | number): void {
   res.setHeader("Content-Type", mime);
   res.setHeader("Content-Length", length.toString());
   res.setHeader("X-Loom-Content-Version", contentVersion);
   res.setHeader("ETag", `"${contentVersion}"`);
-  res.setHeader("Cache-Control", immutable ? "public, max-age=31536000, immutable" : "no-cache");
+  // The path contains an installation ID, not a grant. Always re-authorize
+  // network reads across documents, even when the ETag is unchanged.
+  res.setHeader("Cache-Control", "private, no-cache");
 }
 
 async function listen(server: Server, port: number, host: string): Promise<void> {
@@ -464,8 +513,6 @@ export async function createDesktopContentService(options: DesktopContentService
   if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost") throw new TypeError("Content service must use loopback");
   const port = options.port ?? 0;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new TypeError("Invalid Content service port");
-  const maxBodyBytes = validLimit(options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
-  const maxConcurrentRequests = validLimit(options.maxConcurrentRequests, DEFAULT_MAX_CONCURRENT_REQUESTS);
   const trustedShellOptions = options.trustedShell;
   if (trustedShellOptions !== undefined && (trustedShellOptions === null || typeof trustedShellOptions !== "object" || !(trustedShellOptions.entryScript instanceof Uint8Array) || typeof trustedShellOptions.bootstrap !== "function")) {
     throw new TypeError("Invalid trusted Desktop shell");
@@ -477,13 +524,75 @@ export async function createDesktopContentService(options: DesktopContentService
     entryPath: `/_lr/static/${randomBytes(24).toString("base64url")}/renderer.js`,
     requests: new Set(),
   };
-  const grants = new Map<string, DesktopContentGrant>();
+  const grants = new Map<string, { grant: DesktopContentGrant; requests: Set<AbortController>; revoke(): void }>();
+  const pending = new Set<Promise<void>>();
+  const waiting = new Set<() => void>();
+  let closing: Promise<void> | undefined;
   let active = 0;
+
+  function releaseRead(): void {
+    // Hand this slot to the oldest live waiter before admitting new work.
+    const next = waiting.values().next().value;
+    if (next) next();
+    else active--;
+  }
+
+  async function acquireRead(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (active < CONTENT_READ_WINDOW) {
+      active++;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const ready = () => {
+        waiting.delete(ready);
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        waiting.delete(ready);
+        reject(signal.reason);
+      };
+      waiting.add(ready);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  }
+
+  function issue(permissions: readonly DesktopContentPermission[], expires: number, lifetime?: AbortSignal): DesktopContentGrant {
+    if (closing || view.state !== "open" || !Array.isArray(permissions) || !permissions.length ||
+        permissions.some((permission) => !validPermission(permission)) || !Number.isSafeInteger(expires) || expires <= 0) {
+      throw new TypeError("Invalid Content grant");
+    }
+    const requests = new Set<AbortController>();
+    const token = randomBytes(32).toString("base64url");
+    const grant = Object.freeze({
+      installationId: view.installationId,
+      token,
+      permissions: Object.freeze([...new Set(permissions)]),
+      get expiresAtUnixMs() {
+        // Only the host-owned live session can renew. Sleeping past a lease
+        // requires no timer or new credential in the Runner or document.
+        if (lifetime && !lifetime.aborted && grants.has(token) && view.state === "open") {
+          expires = Math.max(expires, Date.now() + SESSION_LEASE_MS);
+        }
+        return expires;
+      },
+    });
+    const revoke = () => {
+      grants.delete(token);
+      lifetime?.removeEventListener("abort", revoke);
+      for (const request of requests) request.abort();
+    };
+    lifetime?.addEventListener("abort", revoke, { once: true });
+    grants.set(token, { grant, requests, revoke });
+    return grant;
+  }
 
   const server = createServer((req, res) => {
     req.resume();
+    if (closing) return res.destroy();
     if (serveTrustedShell(req, res, trustedShell)) return;
-    void (async () => {
+    const operation = (async () => {
       if (req.method !== "GET" && req.method !== "HEAD") return problem(res, "CONTENT_METHOD_NOT_ALLOWED", true);
       let route: Route | null;
       try { route = parseRoute(req.url); } catch (error) {
@@ -491,17 +600,25 @@ export async function createDesktopContentService(options: DesktopContentService
       }
       if (!route) return problem(res, "CONTENT_NOT_FOUND");
       const token = bearer(req);
-      const grant = token ? grants.get(token) : undefined;
-      if (!grant || grant.expiresAtUnixMs <= Date.now()) return problem(res, "CONTENT_AUTH_REQUIRED");
+      const binding = token ? grants.get(token) : undefined;
+      if (!binding || binding.grant.expiresAtUnixMs <= Date.now()) return problem(res, "CONTENT_AUTH_REQUIRED");
+      const { grant } = binding;
       if (route.installationId !== view.installationId || grant.installationId !== route.installationId) return problem(res, "INSTALLATION_NOT_FOUND");
       if (!grant.permissions.includes(route.permission)) return problem(res, "CONTENT_PERMISSION_DENIED");
-      if (active >= maxConcurrentRequests) return problem(res, "CONTENT_PRESSURE");
-      active++;
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      req.once("aborted", cancel);
+      res.once("close", cancel);
+      binding.requests.add(controller);
+      let admitted = false;
       try {
+        await acquireRead(controller.signal);
+        admitted = true;
+        controller.signal.throwIfAborted();
+        if (grant.expiresAtUnixMs <= Date.now()) return problem(res, "CONTENT_AUTH_REQUIRED");
         if (view.state !== "open") return problem(res, "INSTALLATION_INCOMPLETE");
         if (route.kind === "manifest") {
-          if (view.manifestBytes.byteLength > maxBodyBytes) return problem(res, "CONTENT_TOO_LARGE");
-          successHeaders(res, "application/json; charset=utf-8", view.manifestVersion, view.manifestBytes.byteLength, false);
+          successHeaders(res, "application/json; charset=utf-8", view.manifestVersion, view.manifestBytes.byteLength);
           if (notModified(req, view.manifestVersion)) { res.statusCode = 304; return res.end(); }
           res.statusCode = 200;
           return res.end(req.method === "HEAD" ? undefined : view.manifestBytes);
@@ -512,40 +629,66 @@ export async function createDesktopContentService(options: DesktopContentService
         if (prepared.db.state !== "open") return problem(res, "DATABASE_UNAVAILABLE");
         const entry = prepared.index.get(indexKey(route.kind, route.namespace, route.key));
         if (!entry) return problem(res, "CONTENT_NOT_FOUND");
-        if (entry.length > BigInt(maxBodyBytes)) return problem(res, "CONTENT_TOO_LARGE");
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        req.once("aborted", cancel);
-        res.once("close", cancel);
-        const lease = await openFsdbObject(prepared.db, entry.identity, controller.signal).catch(() => null);
-        req.off("aborted", cancel);
-        res.off("close", cancel);
+        controller.signal.throwIfAborted();
+        let inspection;
+        try { inspection = await entry.inspect(controller.signal); }
+        catch (error) {
+          controller.signal.throwIfAborted();
+          return problem(res, databaseProblem(error));
+        }
+        const { contentVersion, schemaValid } = inspection;
+        controller.signal.throwIfAborted();
+        let lease;
+        try { lease = await openFsdbObject(prepared.db, entry.identity, controller.signal); }
+        catch (error) {
+          controller.signal.throwIfAborted();
+          return problem(res, databaseProblem(error));
+        }
         if (!lease) return problem(res, prepared.db.state === "open" ? "CONTENT_NOT_FOUND" : "DATABASE_UNAVAILABLE");
+        let stage: Awaited<ReturnType<typeof createContentStage>> | undefined;
         try {
-          const unchanged = notModified(req, entry.contentVersion);
-          const chunks: Buffer[] = [];
+          controller.signal.throwIfAborted();
+          const unchanged = notModified(req, contentVersion);
+          if (req.method !== "HEAD" && !unchanged) stage = await createContentStage(entry.length);
           const hash = createHash("sha256");
-          let length = 0;
-          for await (const chunk of lease.stream) {
-            const bytes = Buffer.from(chunk as Uint8Array);
-            length += bytes.length;
-            if (length > maxBodyBytes) return problem(res, "CONTENT_TOO_LARGE");
+          let length = 0n;
+          for await (const chunk of lease.stream.iterator({ destroyOnReturn: false })) {
+            controller.signal.throwIfAborted();
+            const bytes = chunk as Uint8Array;
+            length += BigInt(bytes.length);
+            if (length > entry.length) return problem(res, "CONTENT_INTEGRITY_FAILED");
             hash.update(bytes);
-            chunks.push(bytes);
+            if (stage) await stage.write(bytes);
           }
           const actual = `sha256:${hash.digest("hex")}`;
-          if (!CONTENT_VERSION.test(actual) || actual !== entry.contentVersion || BigInt(length) !== entry.length) return problem(res, "CONTENT_INTEGRITY_FAILED");
-          const body = Buffer.concat(chunks, length);
-          if (!selectedBodyHasValidSchema(entry.kind, body)) return problem(res, "CONTENT_SCHEMA_INVALID");
-          successHeaders(res, entry.mime, entry.contentVersion, body.length, true);
+          if (actual !== contentVersion || length !== entry.length) return problem(res, "CONTENT_INTEGRITY_FAILED");
+          if (!schemaValid) return problem(res, "CONTENT_SCHEMA_INVALID");
+          // Release the source lease before waiting on an arbitrarily slow
+          // HTTP reader. Only the verified stage is needed for delivery.
+          await lease.close();
+          controller.signal.throwIfAborted();
+          if (grant.expiresAtUnixMs <= Date.now()) return problem(res, "CONTENT_AUTH_REQUIRED");
+          successHeaders(res, entry.mime, contentVersion, length);
           res.statusCode = unchanged ? 304 : 200;
-          res.end(req.method === "HEAD" || unchanged ? undefined : body);
-        } finally { await lease.close(); }
-      } finally { active--; }
+          if (stage) await stage.send(res, controller.signal);
+          else res.end();
+        } finally {
+          try { await lease.close(); } finally { await stage?.close(); }
+        }
+      } finally {
+        if (admitted) releaseRead();
+        req.off("aborted", cancel);
+        res.off("close", cancel);
+        binding.requests.delete(controller);
+        if (controller.signal.aborted && !res.writableEnded) res.destroy();
+      }
     })().catch(() => {
+      if (res.destroyed) return;
       if (!res.headersSent) problem(res, "CONTENT_UNAVAILABLE");
       else res.destroy();
     });
+    const completed = operation.then(() => { pending.delete(completed); });
+    pending.add(completed);
   });
   await listen(server, port, host);
   const address = server.address();
@@ -554,38 +697,44 @@ export async function createDesktopContentService(options: DesktopContentService
     throw new Error("Unsupported Content service address");
   }
   const origin = new URL(`http://${isIP(address.address) === 6 ? `[${address.address}]` : address.address}:${address.port}`);
-  let closing: Promise<void> | undefined;
   const service: DesktopContentService = Object.freeze({
     server,
     origin,
     view: publicView,
     shell: trustedShell === undefined ? null : new URL(trustedShell.documentPath, origin),
     createGrant(grantOptions: { readonly permissions: readonly DesktopContentPermission[]; readonly expiresAtUnixMs: number }): DesktopContentGrant {
-      if (grantOptions === null || typeof grantOptions !== "object" || !Array.isArray(grantOptions.permissions) || grantOptions.permissions.length === 0 || grantOptions.permissions.some((permission) => !validPermission(permission)) || !Number.isSafeInteger(grantOptions.expiresAtUnixMs) || grantOptions.expiresAtUnixMs <= 0) {
-        throw new TypeError("Invalid Content grant");
-      }
-      const grant = Object.freeze({
-        installationId: view.installationId,
-        token: randomBytes(32).toString("base64url"),
-        permissions: Object.freeze([...new Set(grantOptions.permissions)]),
-        expiresAtUnixMs: grantOptions.expiresAtUnixMs,
-      });
-      grants.set(grant.token, grant);
-      return grant;
+      return issue(grantOptions.permissions, grantOptions.expiresAtUnixMs);
+    },
+    createSessionGrant(options: { readonly permissions: readonly DesktopContentPermission[]; readonly lifetime: AbortSignal }) {
+      if (!(options.lifetime instanceof AbortSignal) || options.lifetime.aborted) throw new TypeError("Invalid Content lifetime");
+      return issue(options.permissions, Date.now() + SESSION_LEASE_MS, options.lifetime);
     },
     access(grant: DesktopContentGrant): DesktopContentAccess {
-      if (grants.get(grant?.token) !== grant) throw new TypeError("Unknown Content grant");
+      if (!grant || grants.get(grant.token)?.grant !== grant) throw new TypeError("Unknown Content grant");
       return Object.freeze({ origin: new URL(origin), installationId: grant.installationId, token: grant.token });
     },
     revokeGrant(grant: DesktopContentGrant): void {
-      if (grants.get(grant?.token) === grant) grants.delete(grant.token);
+      const binding = grants.get(grant?.token);
+      if (binding && binding.grant === grant) binding.revoke();
     },
     close() {
       closing ??= (async () => {
-        grants.clear();
+        for (const binding of grants.values()) binding.revoke();
         if (trustedShell !== undefined) for (const request of trustedShell.requests) request.abort(new Error("Desktop Content service closed"));
-        await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-        await view.close();
+        const stopped = new Promise<void>((resolve, reject) => {
+          server.close((error) => {
+            if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
+            else resolve();
+          });
+          // Also retire sockets with an incomplete HTTP request. They have
+          // no grant/controller yet and would otherwise delay shutdown.
+          server.closeAllConnections();
+        });
+        try { await stopped; }
+        finally {
+          await Promise.allSettled(pending);
+          await view.close();
+        }
       })();
       return closing;
     },

@@ -112,7 +112,11 @@ export async function openFsdbObject(
     throw abortError();
   }
   const stream: Readable = opened.handle.createReadStream({ autoClose: false });
-  stream.once("error", () => core.markStale());
+  stream.once("error", (error: NodeJS.ErrnoException) => {
+    // Leaving an async iterator early destroys the readable with ABORT_ERR.
+    // A disconnected HTTP consumer can likewise terminate its pipeline.
+    if (error.code !== "ABORT_ERR" && error.code !== "ERR_STREAM_PREMATURE_CLOSE") core.markStale();
+  });
   const descriptor: FsdbObjectDescriptor = Object.freeze({
     identity: freezeIdentity(identity), contentType: entry.contentType,
     length: entry.length, sourceTag: entry.sourceTag,

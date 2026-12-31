@@ -109,7 +109,8 @@ function stringDelta(raw: unknown, json: boolean, check: typeof exact): void {
         scalarString(k, "render", "data delta key", true);
       } else {
         scalarString(k, "render", "attrs delta key");
-        scalarString(s[k], "render", "attrs delta value", true);
+        const value = check === parsedExact ? s[k] : Object.getOwnPropertyDescriptor(s, k)?.value;
+        scalarString(value, "render", "attrs delta value", true);
       }
     }
   }
@@ -131,7 +132,7 @@ function stringDelta(raw: unknown, json: boolean, check: typeof exact): void {
 
 function renderOp(raw: unknown, check: typeof exact): void {
   const base = object(raw, "render", "op");
-  const op = base.op;
+  const op = check === parsedExact ? base.op : Object.getOwnPropertyDescriptor(base, "op")?.value;
   if (op === "insert") {
     const p = exact(base, ["op", "parentKey", "beforeKey", "node"], [], "render");
     nullableRenderId(p.parentKey, "parentKey");

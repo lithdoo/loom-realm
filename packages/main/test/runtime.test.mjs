@@ -1299,7 +1299,7 @@ test("connected Renderer mirrors fixed-point failure unwind without changing Mai
   });
 });
 
-test("unrepresentable candidate and current publication fail closed without replacing Main authority", async () => {
+test("renderer replacement can cross the former one MiB ceiling while state is in flight", async () => {
   const sessionId = `test-token-1-${"x".repeat(48)}`;
   const keys = rendererLimitBootstrapKeys(sessionId);
   const launchGate = deferred();
@@ -1336,13 +1336,13 @@ test("unrepresentable candidate and current publication fail closed without repl
 
   const a = createMemoryCarrierPair();
   let gated = false;
+  let installed = false;
   const gatedMainCarrier = {
     closed: a.left.closed,
     messages: () => a.left.messages(),
     close: () => a.left.close(),
     send(text) {
-      const message = JSON.parse(text);
-      if (!gated && message.method === "renderer.state") {
+      if (installed && !gated) {
         gated = true;
         stateSendSeen.resolve();
         return releaseStateSend.promise.then(() => a.left.send(text));
@@ -1355,6 +1355,7 @@ test("unrepresentable candidate and current publication fail closed without repl
   const installedA = await holder.connect({ carrier: a.right, rendererControlToken: slots[0].token });
   assert.equal(installedA.kind, "installed");
   const authorityBefore = holder.current().snapshot;
+  installed = true;
   assert.equal(Buffer.byteLength(prepareRendererHelloResultV2(authorityBefore)), 1_048_576);
 
   launchGate.resolve();
@@ -1363,13 +1364,13 @@ test("unrepresentable candidate and current publication fail closed without repl
   await waitFor(() => slots.length > 1, "replacement Renderer candidate slot");
   const b = createMemoryCarrierPair();
   slots[1].slot.resolve(b.left);
-  const rejectedB = await holder.connect({ carrier: b.right, rendererControlToken: slots[1].token });
-  assert.deepEqual(rejectedB, { kind: "rejected", code: "PROTOCOL_STATE_ERROR" });
-  assert.equal(holder.current().peer, installedA.current.peer);
-  assert.equal(holder.current().snapshot, authorityBefore);
-
+  const installedB = await holder.connect({ carrier: b.right, rendererControlToken: slots[1].token });
+  assert.equal(installedB.kind, "installed");
+  assert.notEqual(holder.current().peer, installedA.current.peer);
+  assert.ok(holder.current().snapshot.revision > authorityBefore.revision);
+  assert.ok(Buffer.byteLength(prepareRendererHelloResultV2(holder.current().snapshot)) > 1_048_576);
   releaseStateSend.resolve();
-  await waitFor(() => holder.current() === null, "current Renderer representation terminal");
+  assert.equal(holder.current().peer, installedB.current.peer);
   assert.equal(fake.runtimes.get(rootKey).terminated, false);
 
   controller.abort();

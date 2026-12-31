@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isAbsolute, resolve, sep } from "node:path";
-import { open, lstat, readdir, realpath } from "node:fs/promises";
+import { open, lstat, readdir, realpath, type FileHandle } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { FsdbResolutionError } from "./errors.js";
 import { canonicalDatabasePath, canonicalName, resourceExtension } from "./names.js";
@@ -55,44 +55,46 @@ function sameFingerprint(a: Fingerprint, b: Fingerprint): boolean {
 
 export { fingerprint, fingerprintText, sameFingerprint };
 
-function decodeUtf8(bytes: Buffer): string {
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("UTF-8 BOM is forbidden");
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-}
-
 function assertObject(value: unknown): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON record must be an object");
 }
 
-function parseJson(bytes: Buffer): unknown {
-  return JSON.parse(decodeUtf8(bytes));
-}
+type TextFormat = "json-object" | "info-meta" | "jsonl" | "extend-meta" | "text";
 
-function validateJsonObject(bytes: Buffer): void {
-  assertObject(parseJson(bytes));
-}
-
-function validateInfoMeta(bytes: Buffer): void {
-  const schema = parseJson(bytes);
-  if (typeof schema !== "boolean") assertObject(schema);
-}
-
-function validateJsonl(bytes: Buffer, extendMetadata = false): void {
-  const text = decodeUtf8(bytes);
-  for (const line of text.split(/\r?\n/)) {
-    if (line.trim() === "") continue;
+async function validateText(handle: FileHandle, format: TextFormat): Promise<void> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pending = "";
+  let first = true;
+  const jsonl = format === "jsonl" || format === "extend-meta";
+  const validate = (line: string) => {
+    if (jsonl && line.trim() === "") return;
     const record: unknown = JSON.parse(line);
+    if (format === "info-meta" && typeof record === "boolean") return;
     assertObject(record);
-    if (extendMetadata) {
+    if (format === "extend-meta") {
       const value = record as Record<string, unknown>;
       if (typeof value.field !== "string" || typeof value.struct !== "string") throw new Error("Invalid .extend.meta record");
       if (value.desc !== undefined && typeof value.desc !== "string") throw new Error("Invalid .extend.meta desc");
       if (canonicalName(value.struct) !== value.struct) throw new Error("Invalid .extend.meta struct name");
     }
+  };
+  for await (const chunk of handle.createReadStream({ autoClose: false })) {
+    const text = decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    if (first && text.startsWith("\uFEFF")) throw new Error("UTF-8 BOM is forbidden");
+    first = false;
+    if (format === "text") continue;
+    if (!jsonl) { pending += text; continue; }
+    const lines = text.split("\n");
+    lines[0] = pending + lines[0];
+    pending = lines.pop()!;
+    for (const line of lines) validate(line);
   }
+  const tail = decoder.decode();
+  if (format !== "text") validate(pending + tail);
 }
 
-async function scanFile(path: Buffer, contentType: string, validation: "json-object" | "info-meta" | "jsonl" | "extend-meta" | "text" | "opaque"): Promise<FileEntry> {
+async function scanFile(path: Buffer, contentType: string, validation: TextFormat | "opaque"): Promise<FileEntry> {
   const before = await lstat(path, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink()) throw new Error("Recognized FSDB object is not a regular file");
   const handle = await open(path, "r");
@@ -101,14 +103,7 @@ async function scanFile(path: Buffer, contentType: string, validation: "json-obj
     if (!stat.isFile()) throw new Error("Recognized FSDB object is not a regular file");
     const fp = fingerprint(stat);
     if (!sameFingerprint(fingerprint(before), fp)) throw new Error("FSDB changed while opening");
-    if (validation !== "opaque") {
-      const bytes = await handle.readFile();
-      if (validation === "json-object") validateJsonObject(bytes);
-      else if (validation === "info-meta") validateInfoMeta(bytes);
-      else if (validation === "jsonl") validateJsonl(bytes);
-      else if (validation === "extend-meta") validateJsonl(bytes, true);
-      else decodeUtf8(bytes);
-    }
+    if (validation !== "opaque") await validateText(handle, validation);
     return { path: Buffer.from(path), contentType, length: stat.size, fingerprint: fp, sourceTag: fingerprintText(fp) };
   } finally {
     await handle.close();

@@ -245,8 +245,8 @@ package-owned dist/runner/entry.js exists as a canonical regular file
 
 ```text
 helloDeadlineMs             integer in [1, 2_147_483_647]
-frameDeadlineMs             integer in [1_000, 300_000]
-terminalCleanupDeadlineMs   integer in [1, 300_000]
+frameDeadlineMs             integer in [1, 2_147_483_647]
+terminalCleanupDeadlineMs   integer in [1, 2_147_483_647]
 terminationGraceMs          integer in [1, 2_147_483_647]
 ```
 
@@ -360,7 +360,7 @@ unique exact key
 no trim / normalization / case-fold
 ```
 
-`module` grammar is frozen by the formal Profile：ASCII、`/` separator only、relative、no empty/`.`/`..` segment、no `\\`/`:`/control/NUL、UTF-8 <=512 bytes、`.mjs` suffix、each segment `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。
+`module` 必须为 ASCII 相对路径，用 `/` 分隔，以 `.mjs` 结尾。每段匹配 `^[A-Za-z0-9][A-Za-z0-9._-]*$`。解析后仍须落在安装根目录之内。路径长度取决于目标文件系统。
 
 ### 5.2 Exact key-set join
 
@@ -480,7 +480,8 @@ validate request + plan lookup
 → child = spawn(process.execPath, [runnerEntry], shell=false)
 → synchronously attach child spawn/error/exit observers
 → only then await spawn-or-error outcome
-→ if spawn succeeded and attempt not abandoned, transfer ownership by returning HostedRuntime
+→ write bootstrap to the private stdin pipe and queue EOF
+→ if the write succeeded and the attempt is still live, return HostedRuntime
 ```
 
 The child `exit` event is the canonical process-termination fact。
@@ -651,11 +652,7 @@ Game/manifest MUST NOT configure Node executable、Runner entry、shell、argv�
 
 ### 8.1 Reserved bootstrap envelope
 
-Exact reserved key：
-
-```text
-LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP
-```
+The parent writes one UTF-8 JSON envelope to the private Runner stdin pipe and closes it. Launch remains cancellable until the write callback succeeds. Windows pipe shutdown can wait for the reader, so ownership transfer does not wait for the stream's `finish` event. If decoding or initial binding fails, the Runner releases the early Data IPC listener and exits.
 
 Envelope：
 
@@ -665,6 +662,7 @@ interface RunnerBootstrapV1 {
   readonly subsystemKey: string;
   readonly physicalModule: string;
   readonly controlEndpoint: string;
+  readonly sharedStateEndpoint: string;
   readonly bootstrapToken: string;
   readonly controlProtocolVersions: readonly [1];
   readonly helloDeadlineMs: number;
@@ -673,7 +671,7 @@ interface RunnerBootstrapV1 {
 }
 ```
 
-Encoded JSON MUST be <= 16_384 UTF-8 bytes。Closed validation only。
+The Runner validates the closed envelope independently of the payload size.
 
 It MUST NOT contain GameEntry、LogicalGameBootstrap、Frame/Activation、business input、Renderer/Data/Content material。
 
@@ -682,9 +680,9 @@ It MUST NOT contain GameEntry、LogicalGameBootstrap、Frame/Activation、busine
 Before importing any business module：
 
 ```text
-read encoded value into local variable
-→ immediately delete LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP from process.env
+read private stdin to EOF
 → parse/validate/freeze local bootstrap
+→ release encoded text
 → only then import business Definition Module
 ```
 
@@ -710,7 +708,9 @@ WINDIR
 plus exactly：
 
 ```text
-LOOMREALM_HOSTRA_RUNNER_BOOTSTRAP
+LOOMREALM_HOSTRA_SESSION_EVENTS_ENDPOINT
+LOOMREALM_HOSTRA_CONTENT_ACCESS     // only when supplied
+ELECTRON_RUN_AS_NODE=1             // only when running under Electron
 ```
 
 On Windows, lookup of the allowlisted semantic keys is case-insensitive; the constructed env uses the canonical names above。

@@ -1,5 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { StoredContentIndexEntry } from "./installation-store.js";
-import { MAX_CONTENT_ENTRIES } from "./installation-limits.mjs";
 
 export interface ContentKey {
   readonly kind: StoredContentIndexEntry["kind"];
@@ -24,7 +25,7 @@ export interface ContentBucket {
 
 export function splitContent(entries: readonly StoredContentIndexEntry[]) {
   const buckets = new Map<number, ContentBucket>();
-  const sizes = new Uint16Array(256);
+  const sizes = new Float64Array(256);
   entries.forEach((entry, position) => {
     const number = bucketNumber(entry);
     let bucket = buckets.get(number);
@@ -35,11 +36,13 @@ export function splitContent(entries: readonly StoredContentIndexEntry[]) {
     bucket.items.push({ position, entry });
     sizes[number] = bucket.items.length;
   });
-  return { buckets, sizes };
+  const hashes = Array<string>(sizes.length).fill("");
+  for (const [number, bucket] of buckets) hashes[number] = bucketHash(bucket);
+  return { buckets, sizes, hashes };
 }
 
-export function validBucket(sizes: Uint16Array, number: number, bucket?: ContentBucket): boolean {
-  if (!(sizes instanceof Uint16Array) || sizes.length !== 256) return false;
+export function validBucket(sizes: Float64Array, number: number, bucket?: ContentBucket): boolean {
+  if (!(sizes instanceof Float64Array) || sizes.length !== 256) return false;
   const count = sizes[number];
   if (count === 0) return bucket === undefined;
   return bucket?.number === number && Array.isArray(bucket.items) && bucket.items.length === count &&
@@ -52,10 +55,11 @@ export function findContent(bucket: ContentBucket | undefined, key: ContentKey):
 }
 
 // Offline indexHash covers publication order, not IndexedDB key order.
-export function restoreContent(sizes: Uint16Array, buckets: ContentBucket[]): StoredContentIndexEntry[] | null {
-  if (!(sizes instanceof Uint16Array) || sizes.length !== 256) return null;
+export function restoreContent(sizes: Float64Array, buckets: ContentBucket[]): StoredContentIndexEntry[] | null {
+  if (!(sizes instanceof Float64Array) || sizes.length !== 256) return null;
   const length = sizes.reduce((sum, size) => sum + size, 0);
-  if (length < 1 || length > MAX_CONTENT_ENTRIES + 1) return null;
+  if (!Number.isSafeInteger(length) || length < 1 || sizes.some(n => !Number.isSafeInteger(n) || n < 0)) return null;
+  if (length !== buckets.reduce((total, page) => total + (page?.items?.length ?? 0), 0)) return null;
   const entries = new Array<StoredContentIndexEntry>(length);
   let previous = -1;
   let count = 0;
@@ -70,4 +74,12 @@ export function restoreContent(sizes: Uint16Array, buckets: ContentBucket[]): St
     }
   }
   return count === length ? entries : null;
+}
+
+// Entries are framed one per line; JSON escapes embedded line breaks.
+export function bucketHash(bucket: ContentBucket) {
+  const hash = sha256.create();
+  const encoder = new TextEncoder();
+  for (const item of bucket.items) hash.update(encoder.encode(JSON.stringify(item) + "\n"));
+  return bytesToHex(hash.digest());
 }

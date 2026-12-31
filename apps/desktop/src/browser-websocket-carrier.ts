@@ -1,5 +1,6 @@
+import { createFramedCarrier } from "@loomrealm/wire";
 import type { CarrierClosed, MessageCarrier } from "@loomrealm/foundation";
-import type { DataBufferPolicy } from "./data-websocket.js";
+import { WEBSOCKET_WINDOW } from "./websocket-window.js";
 
 interface Deferred<T> { readonly promise: Promise<T>; resolve(value: T): void; reject(cause: unknown): void }
 function deferred<T>(): Deferred<T> {
@@ -17,7 +18,14 @@ function deferred<T>(): Deferred<T> {
 export async function connectBrowserDataCarrier(
   endpoint: string,
   signal: AbortSignal,
-  policy: DataBufferPolicy,
+  NativeWebSocket: typeof WebSocket,
+): Promise<MessageCarrier> {
+  return createFramedCarrier(await connectBrowserWebSocket(endpoint, signal, NativeWebSocket));
+}
+
+export async function connectBrowserWebSocket(
+  endpoint: string,
+  signal: AbortSignal,
   NativeWebSocket: typeof WebSocket,
 ): Promise<MessageCarrier> {
   if (signal.aborted) throw signal.reason;
@@ -28,11 +36,13 @@ export async function connectBrowserDataCarrier(
   const onAbort = () => { try { socket.close(); } catch {} opened.reject(signal.reason); };
   socket.addEventListener("open", onOpen, { once: true });
   socket.addEventListener("error", onInitialError, { once: true });
+  socket.addEventListener("close", onInitialError, { once: true });
   signal.addEventListener("abort", onAbort, { once: true });
   try { await opened.promise; }
   finally {
     socket.removeEventListener("open", onOpen);
     socket.removeEventListener("error", onInitialError);
+    socket.removeEventListener("close", onInitialError);
     signal.removeEventListener("abort", onAbort);
   }
 
@@ -46,19 +56,19 @@ export async function connectBrowserDataCarrier(
   const finish = (fact: CarrierClosed) => {
     if (closed) return;
     closed = true;
+    if (fact.kind === "lost") try { socket.close(); } catch {}
     queued.length = 0; queuedBytes = 0;
     waiter?.resolve({ done: true, value: undefined }); waiter = null;
     terminal.resolve(Object.freeze(fact));
   };
   const onMessage = (event: MessageEvent<unknown>) => {
+    if (closed) return;
     if (typeof event.data !== "string") {
-      try { socket.close(1003); } catch {}
       finish({ kind: "lost", cause: new TypeError("Browser Data carrier received non-text data") });
       return;
     }
     const size = encoder.encode(event.data).byteLength;
-    if (queued.length >= policy.maxMessages || queuedBytes + size > policy.maxBytes) {
-      try { socket.close(1009); } catch {}
+    if (queued.length >= WEBSOCKET_WINDOW.maxMessages || queuedBytes + size > WEBSOCKET_WINDOW.maxBytes) {
       finish({ kind: "lost", cause: new Error("Browser Data carrier buffer exceeded") });
       return;
     }
@@ -70,11 +80,17 @@ export async function connectBrowserDataCarrier(
   socket.addEventListener("error", () => finish({ kind: "lost", cause: new Error("Browser Data WebSocket lost") }), { once: true });
 
   return Object.freeze({
-    send(message: string): Promise<void> {
-      if (typeof message !== "string") return Promise.reject(new TypeError("Message must be text"));
-      if (closed || socket.readyState !== NativeWebSocket.OPEN) return Promise.reject(new Error("Browser Data carrier closed"));
-      if (socket.bufferedAmount + encoder.encode(message).byteLength > policy.maxBytes) return Promise.reject(new Error("Browser Data send buffer exceeded"));
-      try { socket.send(message); return Promise.resolve(); } catch (cause) { finish({ kind: "lost", cause }); return Promise.reject(cause); }
+    async send(message: string): Promise<void> {
+      if (typeof message !== "string") throw new TypeError("Message must be text");
+      const size = encoder.encode(message).byteLength;
+      if (size > WEBSOCKET_WINDOW.maxBytes) throw new Error("Invalid WebSocket fragment size");
+      // Browser WebSocket has no drain event. Wire serializes writes, so
+      // yielding here blocks only this socket's writer, never its reader.
+      while (!closed && socket.readyState === NativeWebSocket.OPEN && socket.bufferedAmount + size > WEBSOCKET_WINDOW.maxBytes) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+      if (closed || socket.readyState !== NativeWebSocket.OPEN) throw new Error("Browser Data carrier closed");
+      try { socket.send(message); } catch (cause) { finish({ kind: "lost", cause }); throw cause; }
     },
     messages(): AsyncIterable<string> {
       return { [Symbol.asyncIterator]() {

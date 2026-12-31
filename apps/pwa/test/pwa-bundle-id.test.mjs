@@ -3,7 +3,7 @@ import test from "node:test";
 import { pwaBundleId } from "../scripts/pwa-bundle-id.mjs";
 import { verifyIdentity } from "../src/offline-format.mjs";
 
-test("Node and browser V2 identities bind generation and exact index digest", async () => {
+test("Node and browser identities bind generation and exact index digest", async () => {
   const hash = "f".repeat(64);
   const bundleId = pwaBundleId("generation", hash);
   const launch = { bundleId, index: { sha256: hash } };

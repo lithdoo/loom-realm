@@ -8,9 +8,6 @@ import type {
 } from "../model.js";
 import { SchemaFormError } from "../model.js";
 
-export const SCHEMA_FORM_DOCUMENT_LIMIT = 65_536;
-export const SCHEMA_FORM_EVENT_LIMIT = 131_072;
-
 export type CompiledValidator = (data: SchemaFormDataV1) => unknown;
 
 export interface CompiledValidators {
@@ -64,44 +61,6 @@ export function unicodeScalarString(value: unknown): value is string {
     }
   }
   return true;
-}
-
-export function compactJsonBytes(value: unknown): number {
-  const active = new Set<object>();
-  const encode = (current: unknown): string => {
-    if (current === null) return "null";
-    if (typeof current === "string") return JSON.stringify(current);
-    if (typeof current === "boolean") return current ? "true" : "false";
-    if (typeof current === "number" && Number.isFinite(current)) return JSON.stringify(current);
-    if (typeof current !== "object") throw new TypeError("Value is not JSON encodable");
-    if (active.has(current)) throw new TypeError("Cyclic JSON value");
-    active.add(current);
-    try {
-      if (Array.isArray(current)) {
-        const values: string[] = [];
-        for (let index = 0; index < current.length; index += 1) {
-          const descriptor = Object.getOwnPropertyDescriptor(current, String(index));
-          if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
-            throw new TypeError("Array must be dense data");
-          }
-          values.push(encode(descriptor.value));
-        }
-        return `[${values.join(",")}]`;
-      }
-      const entries: string[] = [];
-      for (const key of Object.keys(current)) {
-        const descriptor = Object.getOwnPropertyDescriptor(current, key);
-        if (descriptor === undefined || !descriptor.enumerable || !("value" in descriptor)) {
-          throw new TypeError("Object must contain data properties");
-        }
-        entries.push(`${JSON.stringify(key)}:${encode(descriptor.value)}`);
-      }
-      return `{${entries.join(",")}}`;
-    } finally {
-      active.delete(current);
-    }
-  };
-  return new TextEncoder().encode(encode(value)).byteLength;
 }
 
 function schemaFailure(path: string): never {
@@ -166,7 +125,7 @@ function validateField(
     schemaFailure(unknown === undefined ? path : `${path}.${unknown}`);
   }
   requireString(value.key, `${path}.key`);
-  if (value.key.length === 0 || new TextEncoder().encode(value.key).byteLength > 128) schemaFailure(`${path}.key`);
+  if (value.key.length === 0) schemaFailure(`${path}.key`);
   if (keys.has(value.key)) schemaFailure(`${path}.key`);
   keys.add(value.key);
   requireString(value.label, `${path}.label`);
@@ -175,7 +134,6 @@ function validateField(
   if (Object.hasOwn(value, "localstorageKey")) {
     requireString(value.localstorageKey, `${path}.localstorageKey`);
     if (value.localstorageKey.length === 0 ||
-        new TextEncoder().encode(value.localstorageKey).byteLength > 256 ||
         localstorageKeys.has(value.localstorageKey)) {
       schemaFailure(`${path}.localstorageKey`);
     }
@@ -240,11 +198,9 @@ export function validateSchema(value: unknown): SchemaFormV1 {
   validateOptionalString(value, "validateOnChange", "schema");
   validateOptionalString(value, "validateOnSubmit", "schema");
   const fields = denseArray(value.fields, "schema.fields");
-  if (fields.length > 128) schemaFailure("schema");
   const keys = new Set<string>();
   const localstorageKeys = new Set<string>();
   fields.forEach((field, index) => validateField(field, index, keys, localstorageKeys));
-  if (compactJsonBytes(value) > SCHEMA_FORM_DOCUMENT_LIMIT) schemaFailure("schema");
   return value as unknown as SchemaFormV1;
 }
 
@@ -256,7 +212,6 @@ export function validateInitialValue(value: unknown, schema: SchemaFormV1): Sche
     const field = fields.get(key);
     if (field === undefined || !validateFieldValue(field, value[key])) initialFailure(`initialValue.${key}`);
   }
-  if (compactJsonBytes(value) > SCHEMA_FORM_DOCUMENT_LIMIT) initialFailure("initialValue");
   return value as SchemaFormDataV1;
 }
 
@@ -343,7 +298,6 @@ export function runValidator(
   for (const [key, message] of Object.entries(result)) {
     if (!known.has(key) || typeof message !== "string" || message.length === 0 || !unicodeScalarString(message)) invalid();
   }
-  if (compactJsonBytes(result) > SCHEMA_FORM_DOCUMENT_LIMIT) invalid();
   return { ...result } as Record<string, string>;
 }
 
@@ -382,11 +336,6 @@ export function validateEventData(
   schema: SchemaFormV1,
 ): Record<string, SchemaFormValueV1> | null {
   if (!ownDataObject(data) || Object.keys(data).length !== 1 || !Object.hasOwn(data, "values")) return null;
-  try {
-    if (compactJsonBytes(data) > SCHEMA_FORM_EVENT_LIMIT) return null;
-  } catch {
-    return null;
-  }
   return validateCandidate(schema, data.values as SchemaFormPresentationValuesV1);
 }
 
@@ -414,16 +363,7 @@ export function validateExternalValidationErrors(
     seen.add(entry.field);
     errors.push(Object.freeze({ field: entry.field, errorMsg: entry.errorMsg }));
   }
-  const output = Object.freeze(errors);
-  try {
-    if (compactJsonBytes({ errors: output }) > SCHEMA_FORM_EVENT_LIMIT) {
-      throw new TypeError("External validation errors are too large");
-    }
-  } catch (cause) {
-    if (cause instanceof TypeError) throw cause;
-    throw new TypeError("Invalid external validation errors", { cause });
-  }
-  return output;
+  return Object.freeze(errors);
 }
 
 export function isEmptyData(data: unknown): boolean {

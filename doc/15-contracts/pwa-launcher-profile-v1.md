@@ -191,10 +191,9 @@ Manifest `module` MUST：
 2. use `/` separators；
 3. not start/end with `/`；
 4. contain no empty、`.`、`..` segment；
-5. contain no `\\`、`:`、NUL/control character；
-6. have UTF-8 length ≤ 512 bytes；
-7. end in `.mjs`；
-8. use segments matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`。
+5. contain no `\`、`:`、NUL/control character；
+6. end in `.mjs`.
+7. use segments matching `^[A-Za-z0-9][A-Za-z0-9._-]*$`.
 
 Reject examples：
 

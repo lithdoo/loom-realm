@@ -279,10 +279,15 @@ test("real Chromium closes Dialogue controls → Render Event → Web Presentati
 
   const secondId = await page.locator("lr-dialogue-conversation").getAttribute("conversation-id");
   assert.notEqual(secondId, firstId);
+  await page.evaluate(() => {
+    document.querySelector("lr-dialogue-history").shadowRoot.querySelector(".panel").style.maxHeight = "40px";
+  });
   await control(page, "history");
   await page.waitForFunction(() => {
     const history = document.querySelector("lr-dialogue-history");
-    return history?.getAttribute("visible") === "true" && history._events.includes("scroll-to-latest");
+    const panel = history?.shadowRoot.querySelector(".panel");
+    return history?.getAttribute("visible") === "true" && panel?.scrollTop > 0 &&
+      Math.abs(panel.scrollHeight - panel.scrollTop - panel.clientHeight) <= 1;
   });
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("lr-dialogue-history-entry")].map((entry) => entry.getAttribute("entry-id"))), ["intro", "first"]);
   await control(page, "cancel");

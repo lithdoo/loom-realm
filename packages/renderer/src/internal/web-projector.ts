@@ -101,21 +101,25 @@ function lexical(left: string, right: string): number {
 }
 
 export function structurallyEqualJson(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
-  const leftArray = Array.isArray(left);
-  if (leftArray !== Array.isArray(right)) return false;
-  if (leftArray) {
-    const a = left as readonly unknown[];
-    const b = right as readonly unknown[];
-    return a.length === b.length && a.every((value, index) => structurallyEqualJson(value, b[index]));
+  const pairs: [unknown, unknown][] = [[left, right]];
+  while (pairs.length) {
+    const [a, b] = pairs.pop()!;
+    if (Object.is(a, b)) continue;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = a.length - 1; i >= 0; i--) pairs.push([a[i], b[i]]);
+    } else {
+      if (Array.isArray(b)) return false;
+      const keys = Object.keys(a);
+      if (keys.length !== Object.keys(b).length) return false;
+      for (const key of keys) {
+        if (!Object.hasOwn(b, key)) return false;
+        pairs.push([(a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]]);
+      }
+    }
   }
-  const a = left as Readonly<Record<string, unknown>>;
-  const b = right as Readonly<Record<string, unknown>>;
-  const aKeys = Object.keys(a).sort();
-  const bKeys = Object.keys(b).sort();
-  return aKeys.length === bKeys.length &&
-    aKeys.every((key, index) => key === bKeys[index] && structurallyEqualJson(a[key], b[key]));
+  return true;
 }
 
 function collectDomain(
@@ -127,27 +131,29 @@ function collectDomain(
   changes?: { previous: PresentationDomainView; removed: Set<string> },
 ): void {
   const id = (key: string) => identity(sessionId, subsystemKey, generation, domain.domainId, key);
-  const visit = (node: RenderNodeV1, parentIdentity: string | null, order: number, old?: RenderNodeV1): string => {
+  // Keep post-order delivery without tying render depth to the JS call stack.
+  type Pending = {
+    node: RenderNodeV1;
+    parentIdentity: string | null;
+    order: number;
+    old?: RenderNodeV1;
+  };
+  const stack: (Pending | DesiredNode)[] = [];
+  for (let i = domain.roots.length - 1; i >= 0; i--) {
+    stack.push({ node: domain.roots[i]!, parentIdentity: null, order: i, old: changes?.previous.roots[i] });
+  }
+  while (stack.length) {
+    const item = stack.pop()!;
+    if ("identity" in item) {
+      output.set(item.identity, item);
+      continue;
+    }
+    const { node, old, parentIdentity, order } = item;
+    if (node === old) continue;
     const ownIdentity = id(node.key);
-    if (node === old) return ownIdentity;
     const children = old?.children === node.children ? [] : node.children;
     const prior = old && old.children !== node.children ? new Map(old.children.map(child => [child.key, child])) : undefined;
-    const childIdentities = children.map((child, index) => {
-      const match = prior?.get(child.key);
-      prior?.delete(child.key);
-      return visit(child, ownIdentity, index, match);
-    });
-    // A child absent here may be reparented elsewhere. Defer removal until
-    // all changed branches have contributed their desired identities.
-    if (prior?.size && changes) {
-      const stack = [...prior.values()];
-      while (stack.length) {
-        const removed = stack.pop()!;
-        changes.removed.add(id(removed.key));
-        for (const child of removed.children) stack.push(child);
-      }
-    }
-    output.set(ownIdentity, {
+    stack.push({
       identity: ownIdentity,
       sessionId,
       subsystemKey,
@@ -157,11 +163,24 @@ function collectDomain(
       order,
       node,
       parentIdentity,
-      childIdentities,
+      childIdentities: children.map(child => id(child.key)),
     });
-    return ownIdentity;
-  };
-  domain.roots.forEach((root, index) => visit(root, null, index, changes?.previous.roots[index]));
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i]!;
+      stack.push({ node: child, parentIdentity: ownIdentity, order: i, old: prior?.get(child.key) });
+      prior?.delete(child.key);
+    }
+    // A child absent here may be reparented elsewhere. Defer removal until
+    // all changed branches have contributed their desired identities.
+    if (prior?.size && changes) {
+      const obsolete = [...prior.values()];
+      while (obsolete.length) {
+        const removed = obsolete.pop()!;
+        changes.removed.add(id(removed.key));
+        for (const child of removed.children) obsolete.push(child);
+      }
+    }
+  }
 }
 
 function authorityKey(sessionId: string, subsystemKey: string, generation: number): string {
@@ -420,13 +439,27 @@ export class WebProjector implements RendererPresentationEffect {
         if (!old || domain.domainId !== old.domainId || domain.zIndex !== old.zIndex) return false;
         if (domain.roots === old.roots) continue;
         const visit = (before: readonly RenderNodeV1[], after: readonly RenderNodeV1[]): boolean => {
-          if (before === after) return true;
-          if (before.length !== after.length) return false;
-          for (let k = 0; k < after.length; k++) {
-            const a = before[k], b = after[k];
-            if (a === b) continue;
-            if (!a || !b || a.key !== b.key || a.tag !== b.tag || !visit(a.children, b.children)) return false;
-            if (a.attrs === b.attrs && a.data === b.data) continue;
+          type Step = { a: RenderNodeV1; b: RenderNodeV1; deliver: boolean };
+          const stack: Step[] = [];
+          const enqueue = (left: readonly RenderNodeV1[], right: readonly RenderNodeV1[]) => {
+            if (left === right) return true;
+            if (left.length !== right.length) return false;
+            for (let k = right.length - 1; k >= 0; k--) {
+              const a = left[k], b = right[k];
+              if (a === b) continue;
+              if (!a || !b || a.key !== b.key || a.tag !== b.tag) return false;
+              stack.push({ a, b, deliver: false });
+            }
+            return true;
+          };
+          if (!enqueue(before, after)) return false;
+          while (stack.length) {
+            const { a, b, deliver } = stack.pop()!;
+            if (!deliver) {
+              if (a.attrs !== b.attrs || a.data !== b.data) stack.push({ a, b, deliver: true });
+              if (!enqueue(a.children, b.children)) return false;
+              continue;
+            }
             const record = this.live.get(identity(view.sessionId, subsystem.subsystemKey, subsystem.generation, domain.domainId, b.key));
             if (!record || record.tag !== b.tag) return false;
             updates.push([record, b]);

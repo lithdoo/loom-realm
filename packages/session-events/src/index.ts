@@ -17,7 +17,6 @@ export type {
   SessionEventSubscriptionCloseReason,
 } from "./model.js";
 export {
-  SESSION_EVENT_LIMITS,
   validateAndSnapshotPayload,
   validateChannel,
   validateChannels,

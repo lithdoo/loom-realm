@@ -3,15 +3,16 @@ import { mkdtemp, readFile, rm, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildPwaBundle, finalizeOfflineRelease, validatePwaBundlePayload } from "../scripts/build-bundle.mjs";
-import { indexPath, parseLaunch, packPath } from "../src/offline-format.mjs";
+import { buildPwaBundle, verifyPwaRelease, finalizeOfflineRelease, validatePwaBundlePayload } from "../scripts/build-bundle.mjs";
+import { parseLaunch, packPath } from "../src/offline-format.mjs";
 
 test("a serialized generic build can be sealed after writing the product shell", async t => {
   const temp = await mkdtemp(join(tmpdir(), "lr-seal-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const outputDir = join(temp, "build"), bundlePath = join(temp, "in.json");
-  const payload = { formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: { formatVersion: 1, scripts: [], styles: [] },
-    executables: [{ logicalModule: "a", mime: "text/javascript", source: "export {};", contentVersion: "v" }], content: [] };
+  const payload = { formatVersion: 1, gameEntryText: JSON.stringify({ formatVersion: 1, initial: { subsystem: "demo", input: {} }, subsystems: [{ key: "demo" }] }),
+    launchManifestText: JSON.stringify({ formatVersion: 1, subsystems: [{ key: "demo", module: "a.mjs" }] }), presentation: { formatVersion: 1, scripts: [], styles: [] },
+    executables: [{ logicalModule: "a.mjs", mime: "text/javascript", source: "export {};", contentVersion: "v" }], content: [] };
   assert.throws(() => validatePwaBundlePayload({ ...payload, bundleId: "override" }), /Reserved/);
   await writeFile(bundlePath, JSON.stringify(payload));
   const basePath = "/pwa/example/";
@@ -42,19 +43,20 @@ test("a serialized generic build can be sealed after writing the product shell",
   const final = await read();
   await seal(assets.reverse(), 2);
   assert.equal(await read(), final);
-  assert.equal(JSON.parse(final).offlineRelease.required[0].path, "icon.png?v=12");
+  assert.equal((await verifyPwaRelease(outputDir)).required[0].path, "icon.png?v=12");
   await writeFile(join(outputDir, "window.js"), "stale");
   await assert.rejects(seal(assets, 3), /script changed/);
   assert.equal(await read(), final);
 });
 
-test("V2 sealing checks the binary packs even on idempotent reseal", async t => {
+test("Sealing checks the binary packs even on idempotent reseal", async t => {
   const temp = await mkdtemp(join(tmpdir(), "lr-parts-"));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const outputDir = join(temp, "build"), bundlePath = join(temp, "in.json");
   await writeFile(bundlePath, JSON.stringify({
-    formatVersion: 1, gameEntryText: "{}", launchManifestText: "{}", presentation: { formatVersion: 1, scripts: [], styles: [] },
-    executables: [{ logicalModule: "a", mime: "text/javascript", source: "export {};", contentVersion: "v" }],
+    formatVersion: 1, gameEntryText: JSON.stringify({ formatVersion: 1, initial: { subsystem: "demo", input: {} }, subsystems: [{ key: "demo" }] }),
+    launchManifestText: JSON.stringify({ formatVersion: 1, subsystems: [{ key: "demo", module: "a.mjs" }] }), presentation: { formatVersion: 1, scripts: [], styles: [] },
+    executables: [{ logicalModule: "a.mjs", mime: "text/javascript", source: "export {};", contentVersion: "v" }],
     content: [], padding: "界".repeat(1500000),
   }));
   const product = await buildPwaBundle({ appId: "parts", outputDir, bundlePath, basePath: "/parts/" });
@@ -66,7 +68,7 @@ test("V2 sealing checks the binary packs even on idempotent reseal", async t => 
   assert.equal((await parseLaunch(updated, "/parts/")).value.offlineRelease.release, 2);
   assert.ok(!(await readdir(outputDir)).includes("installation-bundle.json"));
   await assert.rejects(seal(1), /increase/);
-  const { packs } = JSON.parse(await readFile(join(outputDir, indexPath)));
+  const { index: { packs } } = await verifyPwaRelease(outputDir);
   const path = join(outputDir, packPath(packs[0].hash));
   const bytes = await readFile(path);
   bytes[0] ^= 1;

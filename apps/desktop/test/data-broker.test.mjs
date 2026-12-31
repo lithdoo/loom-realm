@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DesktopDataConnectionBroker } from "../dist/index.js";
-import { connectBoundedDataCarrier, DEFAULT_DATA_BUFFER_POLICY } from "../dist/data-websocket.js";
+import WebSocket from "ws";
+import { connectBoundedDataCarrier, createDesktopDataWebSocketPair } from "../dist/data-websocket.js";
+import { connectBrowserDataCarrier } from "../dist/browser-websocket-carrier.js";
 
 function deferred() {
   let resolve;
@@ -39,7 +41,7 @@ class FakeProvisioner {
 
   async prepare(request, signal) {
     if (this.pending !== null) throw new Error("pending occupied");
-    const carrier = await connectBoundedDataCarrier(request.endpoint, signal, DEFAULT_DATA_BUFFER_POLICY);
+    const carrier = await connectBoundedDataCarrier(request.endpoint, signal);
     const owned = { request, carrier };
     this.pending = owned;
     this.prepares.push(owned);
@@ -143,6 +145,59 @@ test("paired candidate installs once and relays opaque text in both directions",
   broker.sink.replace(null);
   assert.ok(["closed", "lost"].includes((await rendererCarrier.closed).kind));
   assert.ok(["closed", "lost"].includes((await runnerCarrier.closed).kind));
+});
+
+test("Browser and Runner peers relay simultaneous fragmented Unicode messages without reordering", { timeout: 10_000 }, async (t) => {
+  const failures = [];
+  const pair = await createDesktopDataWebSocketPair((cause) => failures.push(cause));
+  t.after(() => pair.dispose());
+  const controller = new AbortController();
+  const [browser, runner] = await Promise.all([
+    connectBrowserDataCarrier(pair.rendererEndpoint, controller.signal, WebSocket),
+    connectBoundedDataCarrier(pair.runnerEndpoint, controller.signal),
+  ]);
+  await pair.prepared;
+  assert.equal(pair.install(), true);
+  const large = "a" + "🌱\u0000地".repeat(180_000);
+  const other = "\u001eLR1:" + "b".repeat(1_100_000);
+  const browserInbox = browser.messages()[Symbol.asyncIterator]();
+  const runnerInbox = runner.messages()[Symbol.asyncIterator]();
+  const reads = Promise.all([browserInbox.next(), runnerInbox.next()]);
+  await Promise.all([browser.send(large), runner.send(other), browser.send("after"), runner.send("done")]);
+  const [receivedOther, receivedLarge] = await reads;
+  assert.ok(receivedOther.value === other);
+  assert.ok(receivedLarge.value === large);
+  assert.equal((await runnerInbox.next()).value, "after");
+  assert.equal((await browserInbox.next()).value, "done");
+  assert.deepEqual(failures, []);
+});
+
+test("browser writer waits for WebSocket drain and still reads in the opposite direction", { timeout: 5000 }, async (t) => {
+  let blocked = true;
+  let waiting;
+  const stalled = new Promise((resolve) => { waiting = resolve; });
+  class BufferedWebSocket extends WebSocket {
+    get bufferedAmount() {
+      if (blocked) { waiting(); return 1_048_576; }
+      return super.bufferedAmount;
+    }
+  }
+  const pair = await createDesktopDataWebSocketPair((cause) => assert.fail(String(cause)));
+  t.after(() => pair.dispose());
+  const signal = new AbortController().signal;
+  const [browser, runner] = await Promise.all([
+    connectBrowserDataCarrier(pair.rendererEndpoint, signal, BufferedWebSocket),
+    connectBoundedDataCarrier(pair.runnerEndpoint, signal),
+  ]);
+  await pair.prepared;
+  assert.equal(pair.install(), true);
+  const sent = browser.send("queued");
+  await stalled;
+  await runner.send("inbound");
+  assert.equal((await browser.messages()[Symbol.asyncIterator]().next()).value, "inbound");
+  blocked = false;
+  await sent;
+  assert.equal((await runner.messages()[Symbol.asyncIterator]().next()).value, "queued");
 });
 
 test("one pending owner rejects newcomers and exact Runtime replacement invalidates stale work", async (t) => {
@@ -282,18 +337,15 @@ test("Renderer authority transition closes and forgets the retired token binding
 });
 
 test("finite role-undelivered buffer overflow retires the whole pair and permits fresh same-generation install", async (t) => {
-  const { broker, hosted, provisioner, binding } = setup({
-    bufferPolicy: { maxMessages: 1, maxBytes: 128 },
-  });
+  const { broker, hosted, provisioner, binding } = setup();
   t.after(() => broker.close());
   const firstPromise = binding.acquire("root", 1, "loomrealm.renderer-data/3", new AbortController().signal);
   broker.sink.replace(authority("renderer-a", hosted));
   const first = await firstPromise;
   await waitFor(() => provisioner.current !== null, "first Runner carrier");
   const firstRunner = provisioner.current.carrier;
-  await firstRunner.send("one");
-  await firstRunner.send("two");
-  assert.equal((await first.closed).kind, "lost");
+  for (let i = 0; i < 65; i++) await firstRunner.send("held-" + i);
+  assert.ok(["lost", "closed"].includes((await first.closed).kind));
 
   const secondPromise = binding.acquire("root", 1, "loomrealm.renderer-data/3", new AbortController().signal);
   const second = await secondPromise;

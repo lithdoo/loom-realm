@@ -17,7 +17,7 @@ services:
       - /tmp
       - /var/cache/nginx
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/pwa/pokeman/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/__health"]
       interval: 10s
       timeout: 5s
       retries: 5

@@ -81,8 +81,24 @@ test("a waiting Service Worker never blocks or replaces the current document gen
     assert.notEqual(current.epoch, first.oldEpoch);
     assert.equal(first.waitingGeneration, `${first.oldGeneration}-qualification-update`);
 
+    const replacement = context.serviceWorkers().find(worker => worker.url().endsWith("/service-worker-update.js"));
+    assert.ok(replacement);
     await page.close();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The waiting worker can activate once its predecessor loses the last
+    // controlled page. Observe that transition rather than sleeping for it.
+    await replacement.evaluate(() => new Promise((resolve, reject) => {
+      const worker = self.registration.waiting ?? self.registration.active;
+      const timer = setTimeout(() => reject(Error("replacement worker did not activate")), 10_000);
+      function inspect() {
+        if (worker.state !== "activated" && worker.state !== "redundant") return;
+        clearTimeout(timer);
+        worker.removeEventListener("statechange", inspect);
+        if (worker.state === "redundant") reject(Error("replacement worker discarded"));
+        else resolve();
+      }
+      worker.addEventListener("statechange", inspect);
+      inspect();
+    }));
     const nextPage = await context.newPage();
     await nextPage.goto(productUrl, { waitUntil: "domcontentloaded" });
     await nextPage.waitForFunction(() => document.documentElement.dataset.loomrealmProduct === "ready" || document.documentElement.dataset.loomrealmProduct === "failed", null, { timeout: 30_000 });

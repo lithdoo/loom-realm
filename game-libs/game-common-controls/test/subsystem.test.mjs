@@ -1,3 +1,4 @@
+import { timerClock } from "./helpers/time.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -140,7 +141,8 @@ test("consumer validates canonical State/Event payloads and fails malformed deli
   assert.deepEqual(events, [{ action: "down", button: "south", repeat: false }]);
 });
 
-test("consumer freshness uses the canonical stale timeout and Event is never replayed", async () => {
+test("consumer freshness uses the canonical stale timeout and Event is never replayed", t => {
+  const clock = timerClock(t);
   const target = fixture();
   const states = [];
   const events = [];
@@ -150,7 +152,9 @@ test("consumer freshness uses the canonical stale timeout and Event is never rep
   });
   target.listeners[0].emit("controls.state", "input.state", { down: ["left"] });
   target.listeners[0].emit("controls.event", "input.event", { action: "down", button: "left", repeat: false });
-  await new Promise((resolve) => setTimeout(resolve, rootApi.CONTROLS_STATE_STALE_MS + 100));
+  clock.tick(rootApi.CONTROLS_STATE_STALE_MS - 1);
+  assert.deepEqual(states, [[], ["left"]]);
+  clock.tick(1);
   assert.deepEqual(states, [[], ["left"], []]);
   assert.deepEqual(events, ["left"]);
   consumer.close();

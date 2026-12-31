@@ -1,0 +1,10 @@
+{
+  "extends": "../../apps/pwa/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../.."
+  },
+  "include": [
+    "*.ts"
+  ]
+}
