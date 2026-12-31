@@ -15,14 +15,15 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   const products = {};
   let context, failure, rejectBundle = false;
   const server = createServer(async (req, res) => {
-    const [, id, file] = new URL(req.url, "http://localhost").pathname.split("/");
+    const [, id, ...paths] = new URL(req.url, "http://localhost").pathname.split("/");
+    const file = paths.join('/');
     requests.push(req.url);
-    if (file === "installation-bundle.json" && rejectBundle) return res.writeHead(503).end();
+    if (file === "installation-index.json" && rejectBundle) return res.writeHead(503).end();
     if (file === "installation-launch.json" && failure) return failure(res);
     try {
       const data = await readFile(join(products[id].outputDir, file || "index.html"));
       res.writeHead(200, { "Cache-Control": "no-cache", "Content-Type": file?.endsWith(".js") ? "text/javascript" :
-        file?.endsWith(".json") ? "application/json" : file?.endsWith(".png") ? "image/png" : "text/html" });
+        file?.endsWith(".json") ? "application/json" : file.endsWith(".bin") ? "application/octet-stream" : file?.endsWith(".png") ? "image/png" : "text/html" });
       res.end(data);
     } catch { res.writeHead(404).end(); }
   });
@@ -77,7 +78,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.equal(count("installation-launch.json"), 1);
   const first = await open("/a/", "confirmed", 1, "one");
   assert.equal(count("installation-launch.json"), 2);
-  assert.equal(count("installation-bundle.json"), 2);
+  assert.equal(count("installation-index.json"), 2);
   assert.notEqual(plain.installationId, first.installationId);
   await first.page.evaluate(() => localStorage.clear());
   const second = await open("/a/index.html", "confirmed", 1, "one");
@@ -87,7 +88,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
     (await fetch("./_lr/v1/games/" + id + "/manifest")).status, first.installationId), 404);
   assert.equal(second.installationId, first.installationId);
   assert.equal(count("installation-launch.json"), 3);
-  assert.equal(count("installation-bundle.json"), 2);
+  assert.equal(count("installation-index.json"), 2);
   failure = res => res.writeHead(503).end();
   await open("/a/", "failed");
   assert.equal(count("installation-launch.json"), 4);
@@ -111,13 +112,13 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.notEqual(cold.sessionEpoch, first.sessionEpoch);
   assert.equal(await cold.page.evaluate(async () => (await fetch("./icon.png?v=123")).text()), "fixture");
   assert.equal(await cold.page.evaluate(async () => (await fetch("./manifest.json")).text()), "{}");
-  assert.equal(attempts.some(url => url.endsWith("installation-bundle.json")), false);
+  assert.equal(attempts.some(url => url.endsWith("installation-index.json")), false);
   await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
   await context.setOffline(false);
   products.a = await build(root, "a", 2, "one");
   const shell = await open("/a/", "confirmed", 2, "one");
   assert.equal(shell.installationId, first.installationId);
-  assert.equal(count("installation-bundle.json"), 2);
+  assert.equal(count("installation-index.json"), 2);
   products.a = await build(root, "a", 3, "two");
   rejectBundle = true;
   await open("/a/", "failed");
@@ -129,13 +130,13 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   assert.equal(updated.installationId, concurrent.installationId);
   assert.equal(updated.serviceWorkerGeneration, first.serviceWorkerGeneration);
   assert.notEqual(updated.installationId, first.installationId);
-  assert.equal(count("installation-bundle.json"), 7); // two installs, four attempts on 503, one shared success
+  assert.equal(count("installation-index.json"), 7); // two installs, four attempts on 503, one shared success
   assert.equal(await cold.page.evaluate(async () => (await (await fetch("./installation-launch.json")).json()).offlineRelease.release), 1);
   const release3 = products.a;
   const launchPath = join(release3.outputDir, "installation-launch.json");
   const raw = await readFile(launchPath, "utf8");
   const conflict = JSON.parse(raw);
-  conflict.offlineRelease.bundle.bytes += 1;
+  conflict.index.bytes += 1;
   await writeFile(launchPath, JSON.stringify(conflict) + "\n");
   await open("/a/", "failed");
   await writeFile(launchPath, raw);
@@ -186,7 +187,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   const trial = await open("/a/?lr-trial=1", "confirmed", 4, "next");
   assert.equal(trial.serviceWorkerGeneration, products.a.generation);
   assert.equal((await open("/a/", "local", 4, "next")).installationId, trial.installationId);
-  assert.equal(count("installation-bundle.json"), 8);
+  assert.equal(count("installation-index.json"), 8);
   await new Promise(resolve => server.listen(port, "127.0.0.1", resolve));
   await context.setOffline(false);
   // An incompatible installation layout requires online installation, but the
@@ -196,7 +197,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   const { D } = await parseLaunch(await readFile(join(replacement.outputDir, "installation-launch.json"), "utf8"), "/d/");
   await trial.page.evaluate(async digest => {
     const db = await new Promise((resolve, reject) => {
-      const q = indexedDB.open("loomrealm-pwa-offline-v1", 1);
+      const q = indexedDB.open("loomrealm-pwa-offline-v2", 1);
       q.onsuccess = () => resolve(q.result);
       q.onerror = () => reject(q.error);
     });
@@ -223,7 +224,7 @@ test("production bundle pins one launch, confirms a projection and cold-starts a
   await open("/c/", "failed");
   await trial.page.evaluate(async installationId => {
     const root = await navigator.storage.getDirectory();
-    const product = await root.getDirectoryHandle("loomrealm-pwa");
+    const product = await root.getDirectoryHandle("loomrealm-pwa-v2");
     const installs = await product.getDirectoryHandle("installations");
     await installs.removeEntry(installationId, { recursive: true });
   }, trial.installationId);

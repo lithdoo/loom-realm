@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildReceipt } from "../../scripts/finalize-offline-release.mjs";
@@ -7,27 +7,30 @@ import { pwaBundleId } from "../../scripts/pwa-bundle-id.mjs";
 import { buildPwaBundle, finalizeOfflineRelease } from "../../scripts/build-bundle.mjs";
 
 // Change an actual build input so all four scripts and B belong to another G.
-async function replaceRuntime(base, payload) {
+async function replaceRuntime(base) {
   const dir = fileURLToPath(new URL("../../", import.meta.url));
   const entries = ["window", "session-worker", "worker-runner", "service-worker"].map(name => ({
     input: join(dir, "src", (name === "window" || name === "service-worker" ? "bundle-" : "") + name + "-entry.ts"),
     output: name + ".js",
   }));
-  const defs = { __LOOMREALM_BUNDLE__: "true", __LOOMREALM_GAME_COMMON_CONTROLS_SOURCE__: JSON.stringify("// changed build input") };
+  const wrapper = base.outputDir + ".runtime.mjs";
+  await writeFile(wrapper, 'import ' + JSON.stringify(entries[0].input.replaceAll("\\\\", "/")) + '; document.body.dataset.changed = "true";');
+  entries[0].input = wrapper;
+  const defs = { __LOOMREALM_BUNDLE__: "true" };
   const generation = await deriveProductGeneration(entries, dir, defs);
   const { outputDir, appId, basePath } = base;
-  const bundleId = pwaBundleId(generation, payload);
+  const launch = JSON.parse(await readFile(join(outputDir, "installation-launch.json"), "utf8"));
+  const bundleId = pwaBundleId(generation, launch.index.sha256);
   await emitProductArtifacts(entries, outputDir, dir, generation, defs);
   const emit = (file, data) => writeFile(join(outputDir, file + ".json"), JSON.stringify(data) + "\n");
   await emit("generation", { version: 1, generation, appId, basePath });
-  await emit("installation-launch", { bundleId, presentation: payload.presentation });
-  await emit("installation-bundle", { bundleId, ...payload });
+  await emit("installation-launch", { ...launch, bundleId });
   const product = { outputDir, appId, basePath, generation, bundleId };
   return { ...product, receipt: await buildReceipt(product) };
 }
 
 export async function build(root, appId, release, title, {
-  newRuntime = false, brokenView = false, large = false, bundleParts = false,
+  newRuntime = false, brokenView = false, large = false, oversized = false,
 } = {}) {
   const outputDir = join(root, appId + release);
   const bundlePath = outputDir + ".json";
@@ -55,15 +58,19 @@ export async function build(root, appId, release, title, {
       body: Buffer.alloc(1048576, i + 1).toString("base64"),
     });
   }
+  if (oversized) payload.content.push({
+    ...payload.content[0], key: "large.bin", mime: "application/octet-stream",
+    body: Buffer.alloc(4 * 1024 * 1024 + 1, 123).toString("base64"),
+  });
   await writeFile(bundlePath, JSON.stringify(payload));
   let product = await buildPwaBundle({ outputDir, bundlePath, appId, basePath: "/" + appId + "/" });
-  if (newRuntime) product = await replaceRuntime(product, payload);
+  if (newRuntime) product = await replaceRuntime(product);
   if (release) {
     await writeFile(join(outputDir, "index.html"), '<!doctype html><body><script type="module" src="./bootstrap.js"></script>');
     await writeFile(join(outputDir, "bootstrap.js"), 'document.body.dataset.shell="' + release + '"; import("./window.js");');
     await writeFile(join(outputDir, "manifest.json"), "{}");
     await writeFile(join(outputDir, "icon.png"), "fixture");
-    await finalizeOfflineRelease({ product, release, bundleParts, assets: ["bootstrap.js", "manifest.json", "icon.png?v=123"] });
+    await finalizeOfflineRelease({ product, release, assets: ["bootstrap.js", "manifest.json", "icon.png?v=123"] });
   }
   return product;
 }

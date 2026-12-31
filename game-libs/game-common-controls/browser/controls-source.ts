@@ -118,7 +118,10 @@ export function createControlsInputSource(target: Window, eventTarget: HTMLEleme
       subscribed = true;
       let active = true;
       let frame: number | null = null;
-      const machine: ControlsMachine = createControlsMachine();
+      // The projector attaches the element before delivering its attributes.
+      const machine: ControlsMachine = createControlsMachine(
+        () => eventTarget.getAttribute("initial-gamepad-press") === "emit",
+      );
       const send = (publication: ControlsPublication) => emitPublication(() => active, emit, publication);
       const stopPolling = () => {
         if (frame !== null) target.cancelAnimationFrame(frame);

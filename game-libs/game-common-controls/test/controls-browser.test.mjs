@@ -748,6 +748,32 @@ test("capture loss clears keyboard without an up, and the next repeat is a new l
   ]);
 });
 
+test("initial-gamepad-press emits a single first down after a hidden gamepad becomes visible", async (t) => {
+  const page = await openPage(t);
+  await page.evaluate(() => {
+    globalThis.pads = [];
+    Object.defineProperty(navigator, "getGamepads", { value: () => pads });
+  });
+  await mount(page);
+  await page.evaluate(() => {
+    document.querySelector("game-controls-input").setAttribute("initial-gamepad-press", "emit");
+    deviceEvents.length = 0;
+    for (const index of [0, 1, 2]) {
+      const buttons = Array.from({ length: 17 }, (_, i) => ({ value: index && i === 9 ? 1 : 0 }));
+      pads.push({ index, connected: true, mapping: "standard", buttons, axes: [] });
+    }
+  });
+  await page.waitForFunction(() => deviceEvents.some((event) => event.name === "input.event"));
+  await page.evaluate(() => { for (const pad of pads) pad.buttons[9].value = 0; });
+  await page.waitForFunction(() => deviceEvents.some((event) => event.data.action === "up"));
+  assert.deepEqual(await page.evaluate(() => deviceEvents.map(({ name, data }) => [name, data])), [
+    ["input.state", { down: ["start"] }],
+    ["input.event", { action: "down", button: "start", repeat: false }],
+    ["input.state", { down: [] }],
+    ["input.event", { action: "up", button: "start", repeat: false }],
+  ]);
+});
+
 test("gamepad baseline, threshold, OR, disconnect, and keyboard sharing use one controls publication", async (t) => {
   const page = await openPage(t);
   await page.evaluate(() => {

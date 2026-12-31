@@ -4,6 +4,8 @@ import type { PwaExecutableIndexEntryV1 } from "@loomrealm/game-launcher-pwa";
 export type PwaInstallationState = "staging" | "complete" | "invalid";
 
 export interface StoredObjectRef {
+  readonly pack: string;
+  readonly offset: number;
   readonly contentVersion: string;
   readonly size: number;
   readonly mime: string;
@@ -21,7 +23,8 @@ export type StoredContentIndexEntry =
 export interface StoredExecutableIndexEntry extends PwaExecutableIndexEntryV1, StoredObjectRef {}
 
 export interface InstallationMetadata {
-  readonly sourceV1?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
+  readonly resume?: { scope: string; bundleId: string };
+  readonly sourceV2?: import("./offline-store.js").InstallationSource & { readonly indexHash: string };
   readonly installationId: string;
   readonly generation: string;
   readonly state: PwaInstallationState;
@@ -46,7 +49,7 @@ export interface PwaInstallationRecord extends InstallationMetadata, LaunchData 
   readonly contentIndex: readonly StoredContentIndexEntry[];
 }
 
-export const INSTALLATION_DATABASE = "loomrealm-pwa-installations-v2";
+export const INSTALLATION_DATABASE = "loomrealm-pwa-installations-v3";
 const STORE = "installations";
 const LAUNCH = "launch";
 const CONTENT = "content";
@@ -147,6 +150,15 @@ export function listInstallations(): Promise<readonly InstallationMetadata[]> {
   return access([STORE], "readonly", tx => request(tx.objectStore(STORE).getAll()));
 }
 
+export function latestInstallation(records: readonly InstallationMetadata[], scope: string, appId: string | null) {
+  let newest: InstallationMetadata | undefined;
+  for (const record of records) {
+    if (record.state === "complete" && record.sourceV2?.scope === scope && record.sourceV2.appId === appId &&
+        (!newest || record.createdAt > newest.createdAt)) newest = record;
+  }
+  return newest;
+}
+
 export function getInstallationLaunch(id: string) {
   return access([STORE, LAUNCH], "readonly", async tx => {
     const [installation, launch] = await Promise.all([
@@ -166,7 +178,7 @@ export async function getInstallation(id: string): Promise<PwaInstallationRecord
   if (installation?.state !== "complete") return null;
   const contentIndex = restoreContent(installation.bucketSizes, buckets);
   if (!launch || !contentIndex) {
-    await markInstallationInvalid(id, installation.generation, installation.rootId);
+    await retireInstallation(installation);
     return null;
   }
   return { ...installation, ...launch, contentIndex };
@@ -194,32 +206,33 @@ export async function publishInstallation(record: PwaInstallationRecord): Promis
   });
 }
 
-export function markInstallationInvalid(id: string, generation: string, rootId: string): Promise<boolean> {
+/** Fence stale readers and leave a cleanup pointer until OPFS deletion succeeds. */
+export function retireInstallation(
+  expected: Pick<InstallationMetadata, "installationId" | "generation" | "rootId">,
+  state: PwaInstallationState = "complete",
+): Promise<boolean> {
   return access([STORE], "readwrite", async tx => {
-    const current = await metadata(tx, id);
-    if (current?.state !== "complete" || current.generation !== generation || current.rootId !== rootId) return false;
+    const current = await metadata(tx, expected.installationId);
+    if (!current || current.generation !== expected.generation || current.rootId !== expected.rootId) return false;
+    if (current.state === "invalid") return true;
+    if (current.state !== state) return false;
     tx.objectStore(STORE).put({ ...current, state: "invalid" });
     return true;
   });
 }
 
-/** Retain the root as a durable cleanup pointer until OPFS deletion succeeds. */
-export function retireInstallation(id: string): Promise<InstallationMetadata | null> {
-  return access([STORE], "readwrite", async tx => {
-    const current = await metadata(tx, id);
-    if (current?.state !== "complete") return current ?? null;
-    const retired = { ...current, state: "invalid" as const };
-    tx.objectStore(STORE).put(retired);
-    return retired;
-  });
+export async function discardInstallation(record: InstallationMetadata) {
+  if (record.state !== "invalid" && !await retireInstallation(record, record.state)) return;
+  await removeInstallationObjects(record.rootId);
+  await removeInstallationRecord(record);
 }
 
-export function removeInstallationRecord(expected: InstallationMetadata): Promise<void> {
+function removeInstallationRecord(expected: InstallationMetadata): Promise<void> {
   return access(ALL, "readwrite", async tx => {
     const id = expected.installationId;
     const current = await metadata(tx, id);
     if (!current) return;
-    if (current.state === "complete" || current.rootId !== expected.rootId || current.generation !== expected.generation) {
+    if (current.state !== "invalid" || current.rootId !== expected.rootId || current.generation !== expected.generation) {
       throw new Error("Installation cleanup ownership changed");
     }
     tx.objectStore(CONTENT).delete(contentRange(id));
@@ -236,52 +249,35 @@ async function storageRoot(): Promise<FileSystemDirectoryHandle> {
 
 async function installationDirectory(rootId: string, create: boolean): Promise<FileSystemDirectoryHandle> {
   const root = await storageRoot();
-  const product = await root.getDirectoryHandle("loomrealm-pwa", { create });
+  const product = await root.getDirectoryHandle("loomrealm-pwa-v2", { create });
   const installs = await product.getDirectoryHandle("installations", { create });
   return installs.getDirectoryHandle(rootId, { create });
 }
 
-function objectName(contentVersion: string): string {
-  if (!/^sha256:[0-9a-f]{64}$/.test(contentVersion)) throw new TypeError("Invalid object identity");
-  return contentVersion.replace(":", "-");
+export function packName(hash: string): string {
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new InvalidStoredObject("Invalid pack hash");
+  return hash + ".bin";
 }
 
-export async function writeInstallationObject(rootId: string, contentVersion: string, bytes: Uint8Array): Promise<void> {
-  const directory = await installationDirectory(rootId, true);
-  const objects = await directory.getDirectoryHandle("objects", { create: true });
-  await writeObject(objects, contentVersion, bytes);
+export async function objectsDirectory(rootId: string, create = false) {
+  const directory = await installationDirectory(rootId, create);
+  return directory.getDirectoryHandle("packs", { create });
 }
 
-async function writeObject(objects: FileSystemDirectoryHandle, contentVersion: string, bytes: Uint8Array): Promise<void> {
-  const file = await objects.getFileHandle(objectName(contentVersion), { create: true });
-  const writer = await file.createWritable();
-  try { await writer.write(bytes.slice().buffer as ArrayBuffer); await writer.close(); }
-  catch (cause) {
-    try { await writer.abort(); }
-    catch (abortCause) { throw new AggregateError([cause, abortCause], "Installation object write and abort failed"); }
-    throw cause;
-  }
-}
-
-async function objectsDirectory(rootId: string): Promise<FileSystemDirectoryHandle> {
-  const directory = await installationDirectory(rootId, false);
-  return directory.getDirectoryHandle("objects", { create: false });
-}
-
-export async function readInstallationObject(rootId: string, contentVersion: string): Promise<Uint8Array> {
-  return readObject(await objectsDirectory(rootId), contentVersion);
+export async function readInstallationObject(rootId: string, ref: StoredObjectRef) {
+  return readObject(await objectsDirectory(rootId), ref);
 }
 
 /** For SW Content only, after checking publication. Never cache files or bytes. */
 export function createContentObjectReader() {
   const directories = new Map<string, Promise<FileSystemDirectoryHandle>>();
-  return async (rootId: string, contentVersion: string): Promise<Uint8Array<ArrayBuffer>> => {
+  return async (rootId: string, ref: StoredObjectRef): Promise<Uint8Array<ArrayBuffer>> => {
     const directory = directories.get(rootId) ?? objectsDirectory(rootId);
     directories.delete(rootId);
     directories.set(rootId, directory);
     if (directories.size > 8) directories.delete(directories.keys().next().value!);
     try {
-      return await readObject(await directory, contentVersion);
+      return await readObject(await directory, ref);
     } catch (cause) {
       if (directories.get(rootId) === directory) directories.delete(rootId);
       throw cause;
@@ -289,28 +285,26 @@ export function createContentObjectReader() {
   };
 }
 
-async function readObject(objects: FileSystemDirectoryHandle, contentVersion: string): Promise<Uint8Array<ArrayBuffer>> {
-  const file = await objects.getFileHandle(objectName(contentVersion), { create: false });
-  return new Uint8Array(await (await file.getFile()).arrayBuffer());
+// Corrupt immutable data is repairable. Transient OPFS failures must still propagate.
+class InvalidStoredObject extends Error {}
+
+export function isStoredObjectDamage(error: unknown) {
+  return error instanceof InvalidStoredObject || error instanceof DOMException && error.name === "NotFoundError";
 }
 
-/** Scoped to one installer while its maintenance lock prevents concurrent GC. */
-export async function openInstallationObjects(rootId: string): Promise<{
-  write(contentVersion: string, bytes: Uint8Array): Promise<void>;
-  read(contentVersion: string): Promise<Uint8Array>;
-}> {
-  const directory = await installationDirectory(rootId, true);
-  const objects = await directory.getDirectoryHandle("objects", { create: true });
-  return Object.freeze({
-    write: (version: string, bytes: Uint8Array) => writeObject(objects, version, bytes),
-    read: (version: string) => readObject(objects, version),
-  });
+async function readObject(objects: FileSystemDirectoryHandle, ref: StoredObjectRef) {
+  const handle = await objects.getFileHandle(packName(ref.pack));
+  const file = await handle.getFile();
+  const end = ref.offset + ref.size;
+  if (!Number.isSafeInteger(ref.offset) || ref.offset < 0 || !Number.isSafeInteger(ref.size) ||
+      ref.size < 0 || end > file.size) throw new InvalidStoredObject("Invalid PWA object range");
+  return new Uint8Array(await file.slice(ref.offset, end).arrayBuffer());
 }
 
-export async function removeInstallationObjects(rootId: string): Promise<void> {
+async function removeInstallationObjects(rootId: string): Promise<void> {
   try {
     const root = await storageRoot();
-    const product = await root.getDirectoryHandle("loomrealm-pwa", { create: false });
+    const product = await root.getDirectoryHandle("loomrealm-pwa-v2", { create: false });
     const installs = await product.getDirectoryHandle("installations", { create: false });
     await installs.removeEntry(rootId, { recursive: true });
   } catch (cause) {

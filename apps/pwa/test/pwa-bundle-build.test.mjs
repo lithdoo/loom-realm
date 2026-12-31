@@ -21,7 +21,6 @@ const fixture = () => ({
     logicalModule: "subsystems/demo.mjs",
     mime: "text/javascript",
     source: "export default () => ({ async frame() { return { type: 'completed' }; } });",
-    contentVersion: "sha256:demo",
   }],
   content: [{
     databasePath: "Demo",
@@ -36,6 +35,10 @@ const fixture = () => ({
 
 test("generic PWA bundle input rejects malformed manifests, duplicate identities, and invalid encodings", () => {
   assert.doesNotThrow(() => validatePwaBundlePayload(fixture()));
+  const missingView = fixture();
+  missingView.presentation.scripts.push({ databasePath: "Demo", namespace: "view", key: "ui.js" });
+  assert.throws(() => validatePwaBundlePayload(missingView), /presentation resource/);
+  assert.throws(() => validatePwaBundlePayload({ ...fixture(), presentation: {} }));
   const duplicate = fixture();
   duplicate.content.push({ ...duplicate.content[0] });
   assert.throws(() => validatePwaBundlePayload(duplicate), /Duplicate PWA Content identity/);
@@ -88,13 +91,17 @@ test("generic PWA builder emits an app-scoped installation bundle without produc
     });
     assert.equal(result.appId, "fixture-game");
     assert.equal(result.basePath, "/pwa/fixture-game/");
-    assert.match(result.bundleId, /^loomrealm-pwa-sha256-[0-9a-f]{64}$/);
+    assert.match(result.bundleId, /^loomrealm-pwa-v2-[0-9a-f]{64}$/);
     const generation = JSON.parse(await readFile(join(outputDir, "generation.json"), "utf8"));
     assert.equal(generation.basePath, "/pwa/fixture-game/");
     assert.equal(generation.appId, "fixture-game");
-    const bundle = JSON.parse(await readFile(join(outputDir, "installation-bundle.json"), "utf8"));
-    assert.equal(bundle.bundleId, result.bundleId);
-    assert.equal(bundle.formatVersion, 1);
+    const bundle = JSON.parse(await readFile(join(outputDir, "installation-index.json"), "utf8"));
+    assert.equal(bundle.version, 2);
+    assert.equal(bundle.content[0].body, undefined);
+    const item = bundle.content[0];
+    const bytes = await readFile(join(outputDir, "packs", item.pack + ".bin"));
+    assert.deepEqual(bytes.subarray(item.offset, item.offset + item.size), Buffer.from(fixture().content[0].body, "base64"));
+    await assert.rejects(readFile(join(outputDir, "installation-bundle.json")), { code: "ENOENT" });
     for (const file of ["index.html", "window.js", "service-worker.js", "session-worker.js", "worker-runner.js"]) {
       const content = await readFile(join(outputDir, file), "utf8");
       assert.ok(content.length > 0, "missing " + file);
@@ -103,7 +110,7 @@ test("generic PWA builder emits an app-scoped installation bundle without produc
     assert.equal(launch.bundleId, result.bundleId);
     assert.deepEqual(launch.presentation, fixture().presentation);
     const windowSource = await readFile(join(outputDir, "window.js"), "utf8");
-    assert.match(windowSource, /installation-bundle\.json/);
+    assert.doesNotMatch(windowSource, /installation-bundle\.json|lr-bundle-parts|lr-part-|loomrealm-pwa-downloads|installFixture|decodeBlob/);
     assert.match(windowSource, /installation-launch\.json/);
     assert.doesNotMatch(windowSource, /PokeMan|pokeman/);
   } finally {

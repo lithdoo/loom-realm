@@ -6,9 +6,9 @@
 
 Build/test 请使用本 package 与 repository root `package.json` 中现有脚本；qualification/currentness 规则见 [`doc/30-development/qualification.md`](../../doc/30-development/qualification.md)。
 
-## Installation storage change
+## Installation V2
 
-The PWA now stores installation metadata, launch data and Content buckets separately. Bundle inputs, Content URLs and launcher APIs are unchanged. Rebuild the complete product together with its Service Worker. For sealed products, use a higher release number. The first start with the new layout requires an online reinstall. Previous local snapshots cannot be used for offline startup or rollback across this change. Old installations are neither migrated nor deleted automatically, so allow space for both copies. See the [storage design](../../doc/20-modules/pwa-host/DESIGN.md#31-安装存储与-content-并发读取).
+V2 is a clean break. Deploy the new shell and Service Worker together at a fresh scope outside any old registration. The first installation requires a network connection. Old installations and download checkpoints are neither opened nor deleted. Content URLs and the launcher protocol remain unchanged.
 
 ## Generic game installation bundles
 
@@ -16,20 +16,19 @@ A consumer repository owns game-specific source packaging. Its Source Packager r
 
 The generic builder validates that payload, checks `databasePath` and full Content identity uniqueness, computes the bundle ID, and emits install assets. It does not scan a game source directory, discover databases, or call FSDB Core. The installer continues to stage, verify, index, and publish the installation.
 
-The input payload has this shape:
+The following JSON is a **build input only**. Never publish it alongside the product.
 
 ```json
 {
   "formatVersion": 1,
   "gameEntryText": "{ ... }",
   "launchManifestText": "{ ... }",
-  "presentation": {},
+  "presentation": { "formatVersion": 1, "scripts": [], "styles": [] },
   "executables": [
     {
       "logicalModule": "subsystems/main.mjs",
       "mime": "text/javascript",
-      "source": "export default ...",
-      "contentVersion": "sha256:..."
+      "source": "export default ..."
     }
   ],
   "content": [
@@ -55,7 +54,7 @@ npm run build:bundle -w @loomrealm/pwa -- \
   --base-path /pwa/my-game/
 ```
 
-The artifact is written to `apps/pwa/dist/staging/pwa/<app-id>/`. The builder validates the manifests, executable module identities, `databasePath`, full Content identities (`databasePath + kind + namespace + key`) and base64 bodies. The same local name in two databases is kept. A repeated full identity is rejected. Its content-addressed bundle ID covers the PWA shell generation and the complete supplied payload, so a content-only game update also creates a new installation identity.
+The artifact is written to `apps/pwa/dist/staging/pwa/<app-id>/`. The builder validates the manifests, executable module identities, `databasePath`, full Content identities (`databasePath + kind + namespace + key`) and base64 bodies. The same local name in two databases is kept. A repeated full identity is rejected. Its content-addressed bundle ID covers the PWA shell generation and the exact V2 index, including every Pack digest, so a content-only game update also creates a new installation identity.
 
 PokeMan is an external consumer of this generic artifact contract. This repository does not ship a PokeMan-specific staging path or product entry.
 
@@ -80,17 +79,14 @@ await finalizeOfflineRelease({
 - 同源 HTTPS 或本机可信环境，以真实 MIME、静态 200 和无跳转方式部署。保留 JSON 原始字节，launch 与外壳不得使用 `private` / `no-store`，只允许按内容编码变化。普通交付也要求 launch 正常可读。受控启动不请求 `generation.json`。
 - 首次必须联网安装并成功投影。运行时换代会改变包身份，需预留完整下载和双版本空间。只改外壳时可复用同一安装。离线恢复依赖 SW、Cache Storage、IndexedDB 和 OPFS 仍可用。换代下载完成后需关闭旧窗口，首次离线试运行须主动确认。
 
-### 大包与静态托管
+### V2 安装和静态托管
 
-普通包和封版包都自动重试临时传输故障。默认封版包按 4 MiB 持久化连续前缀。续传需要服务器正确响应未编码的 HTTP Range 请求。服务器忽略 Range 或返回编码后的范围时可能重新传输整包。
+普通交付和离线封版使用同一份 V2 产物。构建器在 Node 端将源素材转成二进制，浏览器只下载以下文件和产品外壳。
 
-静态托管无法保证 Range 时，建议在上述封版调用中传入 `bundleParts: true`。只在下载窗口已支持分片的产品中启用。
+- `installation-launch.json` 绑定索引摘要、长度、Pack 总字节数和 presentation。
+- `installation-index.json` 使用 `application/json`，包含清单和对象索引，最大 16 MiB。
+- `packs/<sha256>.bin` 使用 `application/octet-stream`，同源静态 GET 直接返回 200。允许透明 HTTP 压缩，摘要覆盖解压后的字节。
 
-```js
-await finalizeOfflineRelease({ product, release, assets, bundleParts: true });
-```
+发布整个构建结果，不再传 `bundleParts`，也无需配置 HTTP Range。先部署 Pack 和索引，再切换 launch，避免同一版本混用不同产物。更新检查与冒烟脚本应逐个核对索引引用的文件。浏览器将已校验的 Pack 直接保存在安装目录，重启后可恢复。旧版与新版分别占用磁盘空间。
 
-- 封版成功的输出目录只保留一份安装数据。原 `installation-bundle.json` 由 `lr-part-<sha256>.bin` 代替，另有 `lr-bundle-parts-v1.json`。不要从旧目录补回整包。需要单包时重新构建。封版前本地需临时容纳两份数据。
-- 使用全新输出目录。复制并发布整个封版结果。分片提供同源静态 200 和 `application/octet-stream`，索引提供 `application/json`。允许透明 HTTP 压缩。不得改写解压后的字节。保留一个额外的 required 名额及索引大小预算。
-- 更新发布检查、冒烟请求及进度统计，改为检查索引与分片。按索引顺序校验分片、拼接长度及 launch 中原整包摘要。启动脚本、安装库、Window 调用方式和升级按钮不变。首次安装、刷新和更新都由框架管理重试。重启后按原流程再次启动或点击下载更新。
-- [下载设计、空间预算和故障恢复](../../doc/20-modules/pwa-host/bundle-download.md)说明断点有效期、低空间降级和实测范围。
+详见 [V2 下载、续传及原子发布](../../doc/20-modules/pwa-host/bundle-download.md)。

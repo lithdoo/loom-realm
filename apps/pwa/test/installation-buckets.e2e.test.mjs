@@ -27,7 +27,7 @@ async function openStorage(t) {
       q.onsuccess = () => resolve(q.result);
       q.onerror = () => reject(q.error);
     });
-    window.db = await resultOf(indexedDB.open("loomrealm-pwa-installations-v2", 1));
+    window.db = await resultOf(indexedDB.open("loomrealm-pwa-installations-v3", 1));
     window.inspectRows = async id => {
       const tx = db.transaction(["installations", "launch", "content"]);
       const [meta, launch, buckets] = await Promise.all([
@@ -117,4 +117,31 @@ test("cleanup abort keeps all rows retired until retry and leaves adjacent insta
   assert.deepEqual(result.interrupted, ["invalid", 1, result.before[2]]);
   assert.deepEqual(result.after, [null, 0, 0]);
   assert.deepEqual(result.other, result.before);
+});
+
+test("an undeletable orphan does not block startup or cleanup of its neighbors", async t => {
+  const page = await openStorage(t);
+  const result = await page.evaluate(async () => {
+    const control = window.__loomrealmPwaQualification;
+    const active = window.__loomrealmPwa.installationId;
+    const tx = db.transaction("installations", "readwrite");
+    for (const id of ["locked", "next"]) {
+      tx.objectStore("installations").add({
+        installationId: id, rootId: id, generation: id,
+        state: "staging", createdAt: 0, persistence: "denied",
+      });
+    }
+    await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = reject; });
+    const remove = FileSystemDirectoryHandle.prototype.removeEntry;
+    FileSystemDirectoryHandle.prototype.removeEntry = function(name, options) {
+      if (name === "locked") throw new DOMException("busy", "NoModificationAllowedError");
+      return remove.call(this, name, options);
+    };
+    try { await control.restart(); }
+    finally { FileSystemDirectoryHandle.prototype.removeEntry = remove; }
+    const interrupted = [(await inspectRows("locked"))[0], (await inspectRows("next"))[0]];
+    await control.restart();
+    return [interrupted, (await inspectRows("locked"))[0], window.__loomrealmPwa.installationId === active];
+  });
+  assert.deepEqual(result, [["invalid", null], null, true]);
 });

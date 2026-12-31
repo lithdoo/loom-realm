@@ -31,7 +31,7 @@ Window 不拥有 Main/Shared State/Session Event authority。Session Worker 不�
 
 ## 2. Installation Artifact
 
-PWA consumes a generic installation bundle produced from validated manifests、executable modules、Content identities and bodies。Artifact identity covers shell generation and complete payload, so a content-only update creates a fresh installation identity。
+[Installation V2](./bundle-download.md) 以小索引和内容寻址的二进制 Pack 交付。构建器绑定外壳代际及索引摘要。Window 写入独立安装目录，SW 按索引范围读取。
 
 ```text
 databasePath + kind + namespace + key
@@ -59,7 +59,7 @@ It does not own Runtime/Frame/Renderer/Data currentness。Update activation must
 
 批量读取的边界是同一 SW 实例、同一 installationId 的 **下一次只读事务**。Window Renderer 与各 Runner 仍独立发起同源 Fetch。突发请求重复打开 IDB、反序列化整条安装记录并逐级打开 OPFS 目录，这些成本可以在物理交付层分摊。场景预检、首帧和揭幕策略留给调用方。
 
-安装库 `loomrealm-pwa-installations-v2` 只使用一种布局。元数据、启动数据和 Content 索引有不同的读取频率，按下表分开持久化。
+安装库 `loomrealm-pwa-installations-v3` 只使用一种布局。元数据、启动数据和 Content 索引有不同的读取频率，按下表分开持久化。
 
 | IndexedDB store | 键 | 内容与用途 |
 | --- | --- | --- |
@@ -71,12 +71,12 @@ It does not own Runtime/Frame/Renderer/Data currentness。Update activation must
 
 - 安装器持共享维护锁，先单独新增 staging，写入 OPFS 并回读校验。核对 staging、代际和 root 后在同一事务新增启动数据、各桶并发布 complete。写入异常中止整笔事务。退役先改状态，GC 在维护锁和使用锁约束下清理 OPFS，成功后复核归属并在单一事务按安装 ID 删除三表数据。中途失败保留不可见记录供重试。
 - 打开连接或等待上一批期间收集请求，创建事务前取走整批。事务已经创建后到达的请求必须重新读表，即使旧结果还没交付。否则别的上下文可能已提交退役，后来者却加入旧 Promise。已取得快照的请求可按原语义完成，物理删除仍可能使其失败。空队列即关闭连接，失败释放本批，下一次可重新打开。不同安装互不等待，排队和执行都计入原有 32 个请求的上限。
-- 每批在一次只读事务中读取元数据和去重后的目标桶。检查 sourceV1 的 scope 和 complete 后才交付。缺少预期桶或桶计数异常返回 422，按 installationId、generation、rootId 条件失效。正常缺项返回 404。每个请求独立处理条件头和响应，取消不传播到同批其他调用。
+- 每批在一次只读事务中读取元数据和去重后的目标桶。检查 sourceV2 的 scope 和 complete 后才交付。缺少预期桶或桶计数异常返回 422，按 installationId、generation、rootId 条件失效。正常缺项返回 404。每个请求独立处理条件头和响应，取消不传播到同批其他调用。
 - GET、HEAD 和 304 都重新读取对象并检查长度与 SHA-256。每次读取产生独立的字节视图，摘要和 GET 响应使用同一视图，省去两次整文件复制。不要在校验后重新打开文件或延迟读取原文件，否则响应可能与已校验的字节不同。此路径继续交付完整表示，未启用可选 HTTP Range。
-- SW 仅跨批保留最多 8 个只读 objects 目录句柄（含打开中的 Promise），按不可复用的 rootId 区分，读失败淘汰。句柄无法证明安装可见，也不持有使用锁。没有跨批的记录、条目、文件或响应缓存。安装写入、启动校验、可执行模块和 GC 仍独立访问存储。
+- SW 仅跨批保留最多 8 个只读 packs 目录句柄（含打开中的 Promise），按不可复用的 rootId 区分，读失败淘汰。句柄无法证明安装可见，也不持有使用锁。没有跨批的记录、条目、文件或响应缓存。安装写入、启动校验、可执行模块和 GC 仍独立访问存储。
 - 受控页面继续绑定原代际，等待中的 SW 不接管现有 Session。相同存储布局内，封版产品的 good、previous、pending、permitted 和活跃文档仍由离线目录和使用锁保护。回退、试运行和离线冷启动仍须通过原有代际、外壳、安装及首投影检查。SW 重启丢失全部读取状态，后续请求直接由持久记录恢复。
 
-**首次切换布局**　新代码只打开新安装库，沿用同源维护锁和 OPFS 随机根目录规则。旧安装不迁移、不复用、不批量清理。离线目录按 scope 校验 installationStore，布局改变时丢弃旧快照与文档绑定，推进撤销代数，保留 appId、最高 release 和摘要以防降级。切换后首次启动需要联网重新安装，无法回退到旧布局的本地快照。对外安装包、Content 路由、Launcher 和 Worker 协议保持原样。
+**首次部署 V2**　采用独立的 SW scope，在线重新安装。安装库 v3、离线目录 v2 和 OPFS 根目录均与旧安装隔离。旧快照及临时块不迁移。现有 Content、Launcher 和 Worker 协议保持原样。
 
 ## 4. Launcher PREPARE
 

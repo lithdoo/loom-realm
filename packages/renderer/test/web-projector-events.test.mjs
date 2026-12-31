@@ -601,3 +601,64 @@ test("local structure skips static branches and preserves live elements across s
   assert.deepEqual(delivery, [["leaf", 2], ["B", 3]]);
   assert.deepEqual(h.failures, []);
 });
+
+function wideScene(t) {
+  const harness = storeProjectorHarness(t);
+  harness.patch(Array.from({ length: 320 }, (_, i) => ({
+    op: "insert", parentKey: "A", beforeKey: null,
+    node: { ...node("v" + i), attrs: {
+      x: "0", y: "0", frame: "1", elapsed: "2", dir: "l", alpha: "255", rank: "2", visible: "true",
+    } },
+  })));
+  harness.reevaluate();
+  return { ...harness, parent: harness.document.body.children[0] };
+}
+
+test("an elapsed-only Store update repairs externally changed alpha in the same task", t => {
+  const { patch, reevaluate, parent, failures } = wideScene(t);
+  const child = parent.children[0];
+  child.setAttribute("alpha", "0");
+  const before = child.attributeWrites;
+  patch([{ op: "update", key: "v0", attrs: { set: { elapsed: "3" } } }]);
+  reevaluate();
+  assert.equal(child.getAttribute("elapsed"), "3");
+  assert.equal(child.getAttribute("alpha"), "255");
+  assert.equal(child.attributeWrites - before, 2);
+  assert.deepEqual(failures, []);
+});
+
+test("tail append repairs externally swapped early siblings in the same task", t => {
+  const { patch, reevaluate, parent, failures } = wideScene(t);
+  const original = parent.children.slice();
+  parent.insertBefore(original[1], original[0]);
+  patch([{ op: "insert", parentKey: "A", beforeKey: null, node: node("tail") }]);
+  reevaluate();
+  assert.equal(parent.children.length, 321);
+  original.forEach((child, i) => assert.equal(parent.children[i], child));
+  assert.deepEqual(failures, []);
+});
+
+test("wide list summaries require the exact predecessor and never survive a rejected patch", t => {
+  const { patch, reevaluate, parent, failures, store } = wideScene(t);
+  const update = (i, x) => ({ op: "update", key: "v" + i, attrs: { set: { x } } });
+  const first = store.readPresentationFacts().domains[0].roots;
+  patch([update(319, "last"), update(5, "first"), update(5, "again")]);
+  patch([update(140, "middle")]);
+  reevaluate();
+  assert.equal(parent.children[5].getAttribute("x"), "again");
+  assert.equal(parent.children[140].getAttribute("x"), "middle");
+  assert.equal(parent.children[319].getAttribute("x"), "last");
+  assert.equal(first[0].children[5].attrs.x, "0");
+  const { revision, roots } = store.snapshotForQualification().domains[0];
+  const failed = store.onPatch({
+    type: "render.patch", domainId: "domain", baseRevision: revision, revision: revision + 1,
+    ops: [update(0, "bad"), { op: "update", key: "v319", attrs: { remove: ["missing"] } }],
+  });
+  assert.equal(failed.kind, "protocol-fatal");
+  assert.equal(store.snapshotForQualification().domains[0].roots, roots);
+  patch([update(319, "right"), update(0, "left")]);
+  reevaluate();
+  assert.equal(parent.children[0].getAttribute("x"), "left");
+  assert.equal(parent.children[319].getAttribute("x"), "right");
+  assert.deepEqual(failures, []);
+});
