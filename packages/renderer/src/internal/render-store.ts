@@ -1,4 +1,5 @@
 import { stageRenderPatch } from "./shared/render-patch.js";
+import { RenderKeyHistory } from "./shared/render-key-history.js";
 import type {
   DataInboundDisposition,
   RenderDomainsV1,
@@ -46,7 +47,7 @@ interface DomainReplica {
 
 interface DomainIdentity {
   readonly liveTags: Map<string, string>;
-  readonly consumedKeys: Set<string>;
+  readonly consumedKeys: RenderKeyHistory;
 }
 
 function fatal(message: string): DataInboundDisposition {
@@ -229,7 +230,7 @@ export class RendererRenderStore {
   private stalePresentationCache = false;
   private domains = new Map<string, DomainReplica>();
   private liveDomainIds = new Set<string>();
-  private readonly retiredDomainIds = new Set<string>();
+  private readonly retiredDomainIds = RenderKeyHistory.domainIds();
   private readonly identities = new Map<string, DomainIdentity>();
 
   constructor(private readonly generation: number) {}
@@ -287,11 +288,16 @@ export class RendererRenderStore {
           });
         }
         if (!this.identities.has(domainId)) {
-          this.identities.set(domainId, { liveTags: new Map(), consumedKeys: new Set() });
+          this.identities.set(domainId, { liveTags: new Map(), consumedKeys: new RenderKeyHistory() });
         }
       }
+      const retired: string[] = [];
       for (const domainId of this.liveDomainIds) {
-        if (!nextIds.has(domainId)) this.retiredDomainIds.add(domainId);
+        if (!nextIds.has(domainId)) retired.push(domainId);
+      }
+      if (retired.length) {
+        this.retiredDomainIds.consume(retired);
+        for (const domainId of retired) this.identities.delete(domainId);
       }
       this.domains = next;
       this.liveDomainIds = nextIds;
@@ -318,13 +324,11 @@ export class RendererRenderStore {
       if (identity === undefined) violation("Missing Domain identity state");
       const nextTags = new Map<string, string>();
       for (const [key, node] of index.nodes) {
-        if (identity.consumedKeys.has(key)) violation("Consumed Render node key reintroduced");
         const priorTag = identity.liveTags.get(key);
+        if (priorTag === undefined && identity.consumedKeys.has(key)) violation("Consumed Render node key reintroduced");
         if (priorTag !== undefined && priorTag !== node.tag) violation("Live Render node tag changed");
         nextTags.set(key, node.tag);
       }
-      const consumed = new Set(identity.consumedKeys);
-      for (const key of identity.liveTags.keys()) if (!nextTags.has(key)) consumed.add(key);
       const committed: DomainReplica = {
         domainId: message.domainId,
         baselined: true,
@@ -335,7 +339,8 @@ export class RendererRenderStore {
         locations: index.locations,
       };
       sealRootList(roots);
-      this.identities.set(message.domainId, { liveTags: nextTags, consumedKeys: consumed });
+      identity.consumedKeys.consume(identity.liveTags.keys(), nextTags);
+      this.identities.set(message.domainId, { liveTags: nextTags, consumedKeys: identity.consumedKeys });
       this.domains.set(message.domainId, committed);
       return accepted;
     } catch (cause) {
@@ -368,9 +373,9 @@ export class RendererRenderStore {
         roots: next.roots,
       };
       sealRootList(next.roots);
+      if (next.removed.size) identity.consumedKeys.consume(next.removed);
       for (const key of next.removed) {
         identity.liveTags.delete(key);
-        identity.consumedKeys.add(key);
         current.nodes.delete(key);
         current.locations.delete(key);
       }

@@ -155,6 +155,63 @@ test("node and Domain one-shot identity survives same-generation carrier replace
   assert.equal(store.onDomains(domains("d1")).kind, "protocol-fatal");
 });
 
+test("strided removals survive rebaseline and failed edits without consuming gaps or routing stale events", () => {
+  const store = new RendererRenderStore(1);
+  const removed = Array.from({ length: 8 }, (_, i) => `zone:e${2 + i * 5}`);
+  const patch = (baseRevision, ops) => store.onPatch({
+    type: "render.patch", domainId: "d1", baseRevision, revision: baseRevision + 1, ops,
+  }).kind;
+  const insert = key => ({ op: "insert", parentKey: null, beforeKey: null, node: node(key) });
+  store.beginCarrier();
+  store.onDomains(domains("d1"));
+  assert.equal(store.onSnapshot(snapshot("d1", 1, [
+    node(removed[0], [node(removed[1])]), ...removed.slice(2).map(key => node(key)), node("anchor"),
+  ])).kind, "accepted");
+  assert.equal(patch(1, [{ op: "remove", key: "zone:e2" }]), "accepted");
+  assert.equal(store.onSnapshot(snapshot("d1", 3, [node("anchor")])).kind, "accepted");
+
+  store.retireCarrier();
+  store.beginCarrier();
+  store.onDomains(domains("d1"));
+  assert.equal(store.onSnapshot(snapshot("d1", 1, [node("anchor")])).kind, "accepted");
+  const before = store.snapshotForQualification();
+  assert.equal(store.onSnapshot(snapshot("d1", 2, [node("zone:e8"), node("zone:e7")])).kind, "protocol-fatal");
+  assert.equal(patch(1, [
+    { op: "remove", key: "anchor" }, insert("zone:e8"), { op: "remove", key: "zone:e8" }, insert("zone:e12"),
+  ]), "protocol-fatal");
+  assert.equal(patch(1, [{ op: "update", key: "zone:e7", data: { set: { n: 1 } } }]), "protocol-fatal");
+  assert.deepEqual(store.snapshotForQualification(), before);
+  assert.equal(store.isPresentationTargetCurrent("d1", "anchor"), true);
+  assert.equal(store.isPresentationTargetCurrent("d1", "zone:e8"), false);
+  assert.equal(store.onSnapshot(snapshot("d1", 2, [node("anchor"), node("zone:e8")])).kind, "accepted");
+
+  const delivered = [];
+  for (const key of removed) {
+    assert.equal(patch(2, [insert(key)]), "protocol-fatal");
+    assert.equal(store.isPresentationTargetCurrent("d1", key), false);
+  }
+  for (const targetKey of [...removed, "zone:e8"]) {
+    const event = { type: "render.event", domainId: "d1", targetKey, name: "hit", data: {} };
+    assert.equal(store.onEvent(event, message => delivered.push(message.targetKey)).kind, "accepted");
+  }
+  assert.deepEqual(delivered, ["zone:e8"]);
+});
+
+test("retiring a Domain releases its node history and preserves the Domain reuse fence", () => {
+  const store = new RendererRenderStore(1);
+  store.beginCarrier();
+  store.onDomains(domains("d1", "d2"));
+  store.onSnapshot(snapshot("d1", 1, [node("old"), node("live")]));
+  store.onSnapshot(snapshot("d1", 2, [node("live")]));
+  store.onSnapshot(snapshot("d2", 1, [node("old")]));
+  assert.equal(store.identities.has("d1"), true);
+  assert.equal(store.onDomains(domains("d2")).kind, "accepted");
+  assert.equal(store.identities.has("d1"), false);
+  assert.equal(store.onDomains(domains("d1", "d2")).kind, "protocol-fatal");
+  assert.equal(store.isPresentationTargetCurrent("d1", "live"), false);
+  assert.equal(store.isPresentationTargetCurrent("d2", "old"), true);
+});
+
 test("well-formed stale Events are accepted and dropped", () => {
   const store = new RendererRenderStore(1);
   const delivered = [];

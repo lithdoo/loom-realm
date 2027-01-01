@@ -21,7 +21,7 @@ type Draft = { -readonly [K in keyof RenderNodeV1]: RenderNodeV1[K] };
 export function stageRenderPatch(
   roots: readonly RenderNodeV1[],
   current: RenderIndex,
-  consumed: ReadonlySet<string>,
+  consumed: Pick<ReadonlySet<string>, "has">,
   ops: readonly RenderPatchOpV1[],
   fail: (message: string) => never,
 ): RenderIndex & { readonly roots: readonly RenderNodeV1[]; readonly removed: ReadonlySet<string> } {

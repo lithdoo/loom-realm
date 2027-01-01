@@ -8,5 +8,5 @@
     "strict": true,
     "types": []
   },
-  "files": ["render-patch.ts"]
+  "files": ["render-patch.ts", "render-key-history.ts"]
 }

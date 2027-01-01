@@ -1,4 +1,5 @@
 import { stageRenderPatch } from "./shared/render-patch.js";
+import { RenderKeyHistory } from "./shared/render-key-history.js";
 import type {
   RenderDomainsV1,
   RenderEventV1,
@@ -26,7 +27,7 @@ interface NodeLocation {
 interface DomainRecord {
   wireId: string;
   state: RenderDomainState;
-  readonly consumedKeys: Set<string>;
+  readonly consumedKeys: RenderKeyHistory;
   nodes: Map<string, RenderNode>;
   locations: Map<string, NodeLocation>;
   closed: boolean;
@@ -623,7 +624,7 @@ export class RenderManager {
     const record: DomainRecord = {
       wireId: `d${serial.toString(36)}`,
       state: validated.state,
-      consumedKeys: new Set(),
+      consumedKeys: new RenderKeyHistory(),
       nodes: validated.nodes,
       locations: validated.locations,
       closed: false,
@@ -664,7 +665,7 @@ export class RenderManager {
   closeAll(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const domain of this.domains) domain.closed = true;
+    for (const domain of this.domains) this.releaseDomain(domain);
     this.domains.clear();
     this.peerEpoch += 1;
     this.peer = null;
@@ -700,11 +701,9 @@ export class RenderManager {
     for (const [key, node] of validated.nodes) {
       const oldTag = domain.nodes.get(key)?.tag;
       if (oldTag !== undefined && oldTag !== node.tag) throw new TypeError("Live RenderNode tag cannot change");
-      if (domain.consumedKeys.has(key)) throw new TypeError("Removed RenderNode key cannot be reused");
+      if (oldTag === undefined && domain.consumedKeys.has(key)) throw new TypeError("Removed RenderNode key cannot be reused");
     }
-    for (const key of domain.nodes.keys()) {
-      if (!validated.nodes.has(key)) domain.consumedKeys.add(key);
-    }
+    domain.consumedKeys.consume(domain.nodes.keys(), validated.nodes);
     domain.state = validated.state;
     domain.nodes = validated.nodes;
     domain.locations = validated.locations;
@@ -776,10 +775,10 @@ export class RenderManager {
       throw new TypeError(message);
     });
     const state = Object.freeze({ zIndex: zIndex ?? domain.state.zIndex, roots: next.roots });
+    if (next.removed.size) domain.consumedKeys.consume(next.removed);
     for (const key of next.removed) {
       domain.nodes.delete(key);
       domain.locations.delete(key);
-      domain.consumedKeys.add(key);
     }
     for (const [key, node] of next.nodes) domain.nodes.set(key, node);
     for (const [key, location] of next.locations) domain.locations.set(key, location);
@@ -799,11 +798,21 @@ export class RenderManager {
 
   private closeDomain(domain: DomainRecord): void {
     if (domain.closed) return;
-    domain.closed = true;
+    this.releaseDomain(domain);
     this.domains.delete(domain);
     this.coalescibleSnapshots.delete(domain);
     this.cursors.delete(domain);
     this.enqueueRegistry();
+  }
+
+  // An author can retain a closed handle. Its closures need only the closed
+  // flag. Already materialized messages own their immutable roots separately.
+  private releaseDomain(domain: DomainRecord): void {
+    domain.closed = true;
+    domain.nodes.clear();
+    domain.locations.clear();
+    domain.consumedKeys.clear();
+    domain.state = Object.freeze({ zIndex: 0, roots: Object.freeze([]) });
   }
 
   private requireLive(domain: DomainRecord): void {
