@@ -6,6 +6,11 @@ All notable user-facing changes are recorded here. LoomRealm follows semantic ve
 
 - No unreleased changes yet.
 
+## 0.1.0-beta.11 - 2027-01-02
+
+- `@loomrealm/subsystem` and `@loomrealm/renderer` use less memory during repeated scene changes by compressing the history of removed render keys with recurring numeric patterns. Removed keys remain unavailable for reuse within the same render domain, including after reconnection.
+- Closing a render domain releases its node history and indexes. Public APIs and the wire format are unchanged. No application code changes are required.
+
 ## 0.1.0-beta.10 - 2027-01-01
 
 - Updated the Desktop and Hostra launcher dependency on `ws` to 8.23.4 for GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525.
